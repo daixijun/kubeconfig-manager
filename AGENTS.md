@@ -37,6 +37,7 @@ internal/kube  ·  internal/rbac（核心逻辑 + 单元测试）
 
 - 服务层方法成功修改 kubeconfig 后**必须**调用 `emitConfigChanged()` 广播 `kubeconfig:changed` 事件；托盘菜单与前端表格都靠它实时同步（前端用 `Events.On("kubeconfig:changed")` 监听）
 - 前端只从 `frontend/bindings/github.com/daixijun/kubeconfig-manager/...` 导入生成的类型与方法；该目录由 wails3 生成，勿手改。修改服务层（新增方法/字段/类型）后需运行 `wails3 task common:generate:bindings`
+- 升级 Wails 时三处版本必须同步：`go.mod` 的 wails 模块、本机 `wails3` CLI、`frontend/package.json` 的 `@wailsio/runtime`（固定精确版本，不要写 `latest`），否则 bindings 与运行时可能不匹配
 - 应用每 5 秒轮询配置文件，外部修改（如 `kubectl config use-context`）会自动反映到界面与托盘
 
 ## 约定与 Gotchas
@@ -46,4 +47,4 @@ internal/kube  ·  internal/rbac（核心逻辑 + 单元测试）
 - 仅面向 macOS：托盘为模板图标（自动适配深浅菜单栏）；关闭主窗口后应用驻留托盘（`ApplicationShouldTerminateAfterLastWindowClosed: false`），Dock 点击重新打开，退出走托盘菜单
 - 编辑凭证时 CA 证书与 `insecure-skip-tls-verify` 互斥；PEM 与 base64 两种粘贴格式均支持
 - 前端 tsconfig：`strict` 开启但 `noImplicitAny: false`、`noUnusedParameters: false`；`verbatimModuleSyntax` 开启（类型导入必须用 `import type`）
-- 关键依赖：Wails v3.0.0-beta.20、client-go v0.37.0、Go 1.26
+- 关键依赖：Wails v3.0.0、client-go v0.37.0、Go 1.26
