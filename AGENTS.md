@@ -35,7 +35,7 @@ internal/kube  ·  internal/rbac（核心逻辑 + 单元测试）
 
 编辑守则：
 
-- 服务层方法成功修改 kubeconfig 后**必须**调用 `emitConfigChanged()` 广播 `kubeconfig:changed` 事件；托盘菜单与前端表格都靠它实时同步（前端用 `Events.On("kubeconfig:changed")` 监听）
+- 服务层方法成功修改 kubeconfig 后**必须**调用 `emitConfigChanged()` 广播 `kubeconfig:changed` 事件；托盘菜单与前端表格都靠它实时同步（事件在 `tray.go` 用 `application.RegisterEvent[string]` 注册，前端用 `Events.On(KubeconfigChanged)` 监听，常量由 bindings 生成）
 - 前端只从 `frontend/bindings/github.com/daixijun/kubeconfig-manager/...` 导入生成的类型与方法；该目录由 wails3 生成，勿手改。修改服务层（新增方法/字段/类型）后需运行 `wails3 task common:generate:bindings`
 - 升级 Wails 时三处版本必须同步：`go.mod` 的 wails 模块、本机 `wails3` CLI、`frontend/package.json` 的 `@wailsio/runtime`（固定精确版本，不要写 `latest`），否则 bindings 与运行时可能不匹配
 - 应用每 5 秒轮询配置文件，外部修改（如 `kubectl config use-context`）会自动反映到界面与托盘

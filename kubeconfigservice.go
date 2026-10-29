@@ -19,10 +19,11 @@ type KubeconfigService struct {
 }
 
 // emitConfigChanged notifies the system tray and the frontend after a
-// successful mutation of the managed kubeconfig.
+// successful mutation of the managed kubeconfig. The event is registered with
+// a string payload, so the empty string is sent when there is no context name.
 func emitConfigChanged() {
 	if app := application.Get(); app != nil {
-		app.Event.Emit(eventConfigChanged, nil)
+		app.Event.Emit(eventConfigChanged, "")
 	}
 }
 

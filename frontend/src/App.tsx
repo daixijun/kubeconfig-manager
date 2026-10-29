@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import type { ReactNode } from "react";
 import { Events } from "@wailsio/runtime";
+import { KubeconfigChanged } from "../bindings/events";
 import {
   App as AntApp,
   Button,
@@ -128,7 +129,7 @@ export default function App() {
   // Keep the table in sync with changes made outside this window,
   // e.g. switching the context from the system tray menu.
   useEffect(() => {
-    const off = Events.On("kubeconfig:changed", () => {
+    const off = Events.On(KubeconfigChanged, () => {
       void refresh();
     });
     return () => {

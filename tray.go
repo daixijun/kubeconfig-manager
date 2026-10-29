@@ -4,6 +4,7 @@ import (
 	_ "embed"
 	"os"
 	"runtime"
+	"sync"
 	"time"
 
 	"github.com/daixijun/kubeconfig-manager/internal/kube"
@@ -17,16 +18,29 @@ var trayIcon []byte
 // the tray menu and the frontend table stay in sync.
 const eventConfigChanged = "kubeconfig:changed"
 
+func init() {
+	// Register the event with its payload type: the binding generator emits a
+	// typed constant for the frontend, and Emit validates the payload type.
+	application.RegisterEvent[string](eventConfigChanged)
+}
+
 // trayController owns the system tray: a context list with checkmarks that
 // switches the current context directly from the menu bar.
 //
 // All native calls (SetMenu/SetTooltip/dialogs) marshal to the main thread
-// internally, so rebuild is safe to call from any goroutine.
+// internally. Rebuilds are serialized by mu and always run off the main
+// thread, so a rebuild waiting for the main thread cannot block a click
+// handler that wants the same lock.
 type trayController struct {
 	app     *application.App
 	window  *application.WebviewWindow
 	systray *application.SystemTray
-	menu    *application.Menu
+
+	// mu guards the menu build and the cached file state. Rebuilds create a
+	// fresh menu (the documented way to replace a whole tray menu) and destroy
+	// the previous one, so the build must not interleave.
+	mu   sync.Mutex
+	menu *application.Menu
 
 	path     string
 	lastMod  time.Time
@@ -42,8 +56,11 @@ func setupTray(app *application.App, window *application.WebviewWindow) *trayCon
 		t.systray.SetIcon(trayIcon)
 	}
 	t.rebuild() // before Run(): the setters only record state
+	// Listeners run on the emitting goroutine, which may be the main thread
+	// (e.g. a tray click). Rebuild from a fresh goroutine: it marshals native
+	// menu calls back to the main thread, so blocking here could deadlock.
 	app.Event.On(eventConfigChanged, func(*application.CustomEvent) {
-		t.rebuild()
+		go t.rebuild()
 	})
 	// Pick up external edits (kubectl config use-context & co.).
 	go t.watchFile()
@@ -52,6 +69,9 @@ func setupTray(app *application.App, window *application.WebviewWindow) *trayCon
 
 // rebuild recreates the tray menu from the managed kubeconfig.
 func (t *trayController) rebuild() {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+
 	mgr := kube.NewManager()
 	t.path = mgr.Path
 	contexts, err := mgr.ListContexts()
@@ -88,7 +108,7 @@ func (t *trayController) rebuild() {
 		t.window.Focus()
 	})
 	menu.Add("刷新列表").OnClick(func(*application.Context) {
-		t.rebuild()
+		go t.rebuild()
 	})
 	menu.AddSeparator()
 	menu.Add("退出").OnClick(func(*application.Context) {
@@ -129,11 +149,17 @@ func (t *trayController) watchFile() {
 	ticker := time.NewTicker(5 * time.Second)
 	defer ticker.Stop()
 	for range ticker.C {
-		st, err := os.Stat(t.path)
+		// Snapshot under the lock so a concurrent rebuild cannot change the
+		// path between the stat and the comparison.
+		t.mu.Lock()
+		path, lastMod, lastSize := t.path, t.lastMod, t.lastSize
+		t.mu.Unlock()
+
+		st, err := os.Stat(path)
 		if err != nil {
 			continue // file removed or unreadable: keep the last menu
 		}
-		if !st.ModTime().Equal(t.lastMod) || st.Size() != t.lastSize {
+		if !st.ModTime().Equal(lastMod) || st.Size() != lastSize {
 			t.rebuild()
 		}
 	}
