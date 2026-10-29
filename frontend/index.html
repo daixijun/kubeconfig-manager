@@ -1,0 +1,29 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8"/>
+    <link rel="icon" type="image/svg+xml" href="/wails.png"/>
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover"/>
+    <title>Kubeconfig Manager</title>
+    <script>
+      // 在 React 挂载前按存储的主题偏好（默认跟随系统）设置首帧背景，避免闪白/闪黑。
+      // key 需与 src/theme.tsx 中 STORAGE_KEY 保持一致。
+      (function () {
+        try {
+          var mode = localStorage.getItem("kubeconfig-manager:theme");
+          var dark =
+            mode === "dark" ||
+            ((mode === null || mode === "system") &&
+              window.matchMedia("(prefers-color-scheme: dark)").matches);
+          document.documentElement.dataset.theme = dark ? "dark" : "light";
+          document.documentElement.style.colorScheme = dark ? "dark" : "light";
+          document.documentElement.style.background = dark ? "#141414" : "#ffffff";
+        } catch (e) {}
+      })();
+    </script>
+</head>
+<body>
+<div id="root"></div>
+<script type="module" src="/src/main.tsx"></script>
+</body>
+</html>

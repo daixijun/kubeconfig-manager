@@ -1,0 +1,140 @@
+package main
+
+import (
+	_ "embed"
+	"os"
+	"runtime"
+	"time"
+
+	"github.com/daixijun/kubeconfig-manager/internal/kube"
+	"github.com/wailsapp/wails/v3/pkg/application"
+)
+
+//go:embed build/trayicon.png
+var trayIcon []byte
+
+// eventConfigChanged is emitted (Go + JS) after every kubeconfig mutation so
+// the tray menu and the frontend table stay in sync.
+const eventConfigChanged = "kubeconfig:changed"
+
+// trayController owns the system tray: a context list with checkmarks that
+// switches the current context directly from the menu bar.
+//
+// All native calls (SetMenu/SetTooltip/dialogs) marshal to the main thread
+// internally, so rebuild is safe to call from any goroutine.
+type trayController struct {
+	app     *application.App
+	window  *application.WebviewWindow
+	systray *application.SystemTray
+	menu    *application.Menu
+
+	path     string
+	lastMod  time.Time
+	lastSize int64
+}
+
+func setupTray(app *application.App, window *application.WebviewWindow) *trayController {
+	t := &trayController{app: app, window: window}
+	t.systray = app.SystemTray.New()
+	if runtime.GOOS == "darwin" {
+		t.systray.SetTemplateIcon(trayIcon)
+	} else {
+		t.systray.SetIcon(trayIcon)
+	}
+	t.rebuild() // before Run(): the setters only record state
+	app.Event.On(eventConfigChanged, func(*application.CustomEvent) {
+		t.rebuild()
+	})
+	// Pick up external edits (kubectl config use-context & co.).
+	go t.watchFile()
+	return t
+}
+
+// rebuild recreates the tray menu from the managed kubeconfig.
+func (t *trayController) rebuild() {
+	mgr := kube.NewManager()
+	t.path = mgr.Path
+	contexts, err := mgr.ListContexts()
+	if err != nil {
+		return // keep the previous menu on read errors
+	}
+
+	current := ""
+	menu := application.NewMenu()
+	header := menu.Add("Kubeconfig Manager")
+	header.SetEnabled(false)
+	currentItem := menu.Add("当前 context：")
+	currentItem.SetEnabled(false)
+	menu.AddSeparator()
+
+	if len(contexts) == 0 {
+		empty := menu.Add("（无 context，请打开主窗口导入）")
+		empty.SetEnabled(false)
+	}
+	for _, ctx := range contexts {
+		if ctx.Current {
+			current = ctx.Name
+		}
+		item := menu.AddCheckbox(ctx.Name, ctx.Current)
+		name := ctx.Name
+		item.OnClick(func(*application.Context) {
+			go t.switchContext(name)
+		})
+	}
+
+	menu.AddSeparator()
+	menu.Add("打开主窗口").OnClick(func(*application.Context) {
+		t.window.Show()
+		t.window.Focus()
+	})
+	menu.Add("刷新列表").OnClick(func(*application.Context) {
+		t.rebuild()
+	})
+	menu.AddSeparator()
+	menu.Add("退出").OnClick(func(*application.Context) {
+		t.app.Quit()
+	})
+
+	if current == "" {
+		currentItem.SetLabel("当前 context：（未设置）")
+	} else {
+		currentItem.SetLabel("当前 context：" + current)
+	}
+
+	old := t.menu
+	t.systray.SetMenu(menu)
+	t.menu = menu
+	t.systray.SetTooltip("Kubeconfig Manager — " + current)
+	if old != nil {
+		application.InvokeSync(old.Destroy)
+	}
+	if st, err := os.Stat(t.path); err == nil {
+		t.lastMod, t.lastSize = st.ModTime(), st.Size()
+	}
+}
+
+func (t *trayController) switchContext(name string) {
+	if err := kube.NewManager().SwitchContext(name); err != nil {
+		t.app.Dialog.Error().SetTitle("切换 context 失败").SetMessage(err.Error()).Show()
+		return
+	}
+	// The event listener rebuilds the menu; the same event refreshes the
+	// frontend table.
+	t.app.Event.Emit(eventConfigChanged, name)
+}
+
+// watchFile polls the kubeconfig so changes made outside this app (kubectl,
+// editors) reach the tray menu within a few seconds.
+func (t *trayController) watchFile() {
+	ticker := time.NewTicker(5 * time.Second)
+	defer ticker.Stop()
+	for range ticker.C {
+		st, err := os.Stat(t.path)
+		if err != nil {
+			continue // file removed or unreadable: keep the last menu
+		}
+		if !st.ModTime().Equal(t.lastMod) || st.Size() != t.lastSize {
+			t.rebuild()
+		}
+	}
+}
