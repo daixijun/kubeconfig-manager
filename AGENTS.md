@@ -6,14 +6,15 @@ Wails v3（Go + React 18 + Ant Design 5）macOS 桌面应用，管理 `~/.kube/c
 
 ```bash
 wails3 task dev                    # 开发模式（前端热更新，Vite 端口 9245）
-wails3 task darwin:build           # 构建 macOS 产物到 bin/
+wails3 task darwin:build              # 构建 macOS 产物到 bin/（默认 purego，无需 C 工具链）
+PUREGO=false wails3 task darwin:build # 回退到 cgo 构建
 go test ./internal/...             # 后端单元测试
 cd frontend && npx tsc --noEmit    # 前端类型检查
 cd frontend && npm run build       # 前端生产构建
 wails3 task common:generate:bindings # 重新生成 TS bindings
 ```
 
-⚠️ 直接 `go build ./...` 会因缺少 `desktop` 构建标签 / CGO 而失败，构建必须走 wails3 命令。
+⚠️ 直接 `go build ./...` 会因缺少构建标签而失败，构建必须走 wails3 命令。离线检查请用 `go vet -tags purego ./...`（默认 purego 后端）或 `CGO_ENABLED=1 go vet ./...`。
 
 ## 架构与分层
 
@@ -45,6 +46,8 @@ internal/kube  ·  internal/rbac（核心逻辑 + 单元测试）
 - 管理路径与 kubectl 一致：`$KUBECONFIG` 的第一个路径，否则 `~/.kube/config`（由 `kube.NewManager()` 解析）；窗口顶栏显示实际路径
 - 导入、删除、重命名、编辑等结构变更写入前自动备份到 `~/.kube/kube-backup/`（保留最近 20 份）；切换 current-context 只改一行，不产生备份
 - 仅面向 macOS：托盘为模板图标（自动适配深浅菜单栏）；关闭主窗口后应用驻留托盘（`ApplicationShouldTerminateAfterLastWindowClosed: false`），Dock 点击重新打开，退出走托盘菜单
+- 构建产物最低要求 macOS 13 (Ventura)——Go 1.27 工具链的硬性下限；`build/darwin/Taskfile.yml` 的部署目标与 `Info.plist`/`Info.dev.plist` 的 `LSMinimumSystemVersion` 已同步为 13.0，勿单独回退其一
 - 编辑凭证时 CA 证书与 `insecure-skip-tls-verify` 互斥；PEM 与 base64 两种粘贴格式均支持
 - 前端 tsconfig：`strict` 开启但 `noImplicitAny: false`、`noUnusedParameters: false`；`verbatimModuleSyntax` 开启（类型导入必须用 `import type`）
-- 关键依赖：Wails v3.0.0、client-go v0.37.0、Go 1.26
+- 默认启用 Wails v3.1.0 的实验性 CGO-free 后端（`-tags purego` + `CGO_ENABLED=0`，由 `build/darwin/Taskfile.yml` 的 `PUREGO` 变量控制，默认 `true`）；构建不再需要 C 工具链，`PUREGO=false` 可回退 cgo。直接 `go vet/build` 必须带 `-tags purego`，否则 `internal/buildguard` 会拒绝 `CGO_ENABLED=0`
+- 关键依赖：Wails v3.1.0、client-go v0.37.0、Go 1.26

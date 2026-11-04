@@ -30,11 +30,13 @@
 
 ```bash
 wails3 task dev          # 开发模式（前端热更新）
-wails3 task darwin:build # 构建 macOS 产物到 bin/
+wails3 task darwin:build # 构建 macOS 产物到 bin/（默认纯 Go 后端，无需 C 工具链）
 go test ./internal/...   # 后端单元测试（kube / rbac）
 ```
 
-> 注意：直接用 `go build ./...` 会因缺少 `desktop` 构建标签 / CGO 而失败，请使用上面的 wails3 命令。
+> 构建默认使用 Wails v3.1.0 的 CGO-free（purego）后端。需要回退到 cgo 时执行
+> `PUREGO=false wails3 task darwin:build`。直接 `go build ./...` 会因缺少构建标签而失败，
+> 请使用上面的 wails3 命令。构建产物要求 macOS 13 (Ventura) 及以上（Go 1.27 工具链下限）。
 
 ## 项目结构
 

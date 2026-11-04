@@ -24,13 +24,13 @@ func init() {
 	application.RegisterEvent[string](eventConfigChanged)
 }
 
-// trayController owns the system tray: a context list with checkmarks that
-// switches the current context directly from the menu bar.
+// trayController owns the system tray: a radio list of contexts that switches
+// the current context directly from the menu bar.
 //
-// All native calls (SetMenu/SetTooltip/dialogs) marshal to the main thread
-// internally. Rebuilds are serialized by mu and always run off the main
-// thread, so a rebuild waiting for the main thread cannot block a click
-// handler that wants the same lock.
+// All native calls (SetMenu/dialogs) marshal to the main thread internally.
+// Rebuilds are serialized by mu and always run off the main thread, so a
+// rebuild waiting for the main thread cannot block a click handler that wants
+// the same lock.
 type trayController struct {
 	app     *application.App
 	window  *application.WebviewWindow
@@ -95,9 +95,15 @@ func (t *trayController) rebuild() {
 		if ctx.Current {
 			current = ctx.Name
 		}
-		item := menu.AddCheckbox(ctx.Name, ctx.Current)
-		name := ctx.Name
+		// Radio 项比 checkbox 更贴合“单选 current-context”的语义：
+		// v3.1.0 起同组 radio 的勾选状态会互斥，点击非当前项会先
+		// 取消旧项的勾选，菜单短暂打开时也不会出现两个勾。
+		item := menu.AddRadio(ctx.Name, ctx.Current)
+		name, isCurrent := ctx.Name, ctx.Current
 		item.OnClick(func(*application.Context) {
+			if isCurrent {
+				return // 点击当前项：无需重写 kubeconfig，也无需重建菜单
+			}
 			go t.switchContext(name)
 		})
 	}
@@ -124,7 +130,8 @@ func (t *trayController) rebuild() {
 	old := t.menu
 	t.systray.SetMenu(menu)
 	t.menu = menu
-	t.systray.SetTooltip("Kubeconfig Manager — " + current)
+	// 不设置 tooltip：macOS 的系统托盘没有 tooltip（Wails 的 darwin 实现
+	// 是空操作），当前 context 已显示在菜单标题里。
 	if old != nil {
 		application.InvokeSync(old.Destroy)
 	}

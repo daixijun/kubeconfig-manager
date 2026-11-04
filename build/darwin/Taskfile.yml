@@ -6,17 +6,22 @@ includes:
 vars:
   # Docker image for cross-compilation (used when building on non-macOS)
   CROSS_IMAGE: wails-cross
+  # 默认启用实验性的 CGO-free 后端（-tags purego），构建不再需要 C 工具链。
+  # 回退到 cgo：`PUREGO=false wails3 task darwin:build`。
+  PUREGO: '{{.PUREGO | default "true"}}'
 
 tasks:
   build:
     summary: Builds the application
     cmds:
-      - task: '{{if eq OS "darwin"}}build:native{{else}}build:docker{{end}}'
+      # purego 构建不需要 C 工具链，任何主机都能原生构建；
+      # PUREGO=false 的 cgo 构建在非 macOS 主机上仍通过 Docker 交叉编译。
+      - task: '{{if or (eq OS "darwin") (eq .PUREGO "true") (has "purego" (splitList "," (.EXTRA_TAGS | default "")))}}build:native{{else}}build:docker{{end}}'
         vars:
           ARCH: '{{.ARCH}}'
           DEV: '{{.DEV}}'
           OUTPUT: '{{.OUTPUT}}'
-          EXTRA_TAGS: '{{.EXTRA_TAGS}}'
+          EXTRA_TAGS: '{{if eq .PUREGO "true"}}{{if has "purego" (splitList "," (.EXTRA_TAGS | default ""))}}{{.EXTRA_TAGS}}{{else}}purego{{if .EXTRA_TAGS}},{{.EXTRA_TAGS}}{{end}}{{end}}{{else}}{{.EXTRA_TAGS}}{{end}}'
           OBFUSCATED: '{{.OBFUSCATED}}'
           GARBLE_ARGS: '{{.GARBLE_ARGS}}'
     vars:
@@ -24,7 +29,7 @@ tasks:
       OUTPUT: '{{ .OUTPUT | default .DEFAULT_OUTPUT }}'
 
   build:native:
-    summary: Builds the application natively on macOS
+    summary: Builds the application natively (on macOS, or anywhere with -tags purego)
     internal: true
     deps:
       - task: common:go:mod:tidy
@@ -49,11 +54,13 @@ tasks:
       OUTPUT: '{{ .OUTPUT | default .DEFAULT_OUTPUT }}'
     env:
       GOOS: darwin
-      CGO_ENABLED: 1
+      CGO_ENABLED: '{{if (has "purego" (splitList "," (.EXTRA_TAGS | default "")))}}0{{else}}1{{end}}'
       GOARCH: '{{.ARCH | default ARCH}}'
-      CGO_CFLAGS: "-mmacosx-version-min=12.0"
-      CGO_LDFLAGS: "-mmacosx-version-min=12.0"
-      MACOSX_DEPLOYMENT_TARGET: "12.0"
+      # Go 1.27 起最低支持 macOS 13 (Ventura)，链接产物固定 minos 13.0；
+      # 部署目标必须与之一致，否则链接器警告且 12.x 实际无法运行。
+      CGO_CFLAGS: "-mmacosx-version-min=13.0"
+      CGO_LDFLAGS: "-mmacosx-version-min=13.0"
+      MACOSX_DEPLOYMENT_TARGET: "13.0"
 
   build:docker:
     summary: Cross-compiles for macOS using Docker (for Linux/Windows hosts)
