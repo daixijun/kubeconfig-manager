@@ -6,15 +6,17 @@ import (
 	"github.com/daixijun/kubeconfig-manager/internal/kube"
 )
 
-// tableColumns: 名称 and API Server are flex columns (Width 0 shares the
-// room the fixed columns leave), so the table always spans the window.
+// tableColumns: 名称 stays fixed on the left and 操作 fixed on the right
+// (Fixed pins them in place at their width); the columns between flex
+// (Width 0 shares the room they leave), so the table always spans the
+// window.
 var tableColumns = []ui.TableColumn{
-	{Title: "名称", Width: 0, MinWidth: 160, Sortable: true},
+	{Title: "名称", Width: 260, Sortable: true, Fixed: true},
 	{Title: "API Server", Width: 0, MinWidth: 180, Sortable: true},
-	{Title: "用户", Width: 130, MinWidth: 80},
-	{Title: "Namespace", Width: 100, MinWidth: 70},
-	{Title: "凭证类型", Width: 100, MinWidth: 80},
-	{Title: "操作", Width: 160},
+	{Title: "用户", Width: 0, MinWidth: 80},
+	{Title: "Namespace", Width: 0, MinWidth: 70},
+	{Title: "凭证类型", Width: 0, MinWidth: 80},
+	{Title: "操作", Width: 160, Fixed: true},
 }
 
 // table draws the context table: virtualized rows, keyed by context name so
