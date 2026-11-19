@@ -1,0 +1,212 @@
+package ui
+
+import (
+	"github.com/egoist/mygo"
+	"github.com/egoist/mygo/ui"
+	"github.com/daixijun/kubeconfig-manager/internal/kube"
+)
+
+// tableColumns mirrors the antd build's six columns.
+var tableColumns = []ui.TableColumn{
+	{Title: "名称", Width: 260, MinWidth: 120, Sortable: true},
+	{Title: "API Server", Width: 280, MinWidth: 120, Sortable: true},
+	{Title: "用户", Width: 130, MinWidth: 70},
+	{Title: "Namespace", Width: 110, MinWidth: 70},
+	{Title: "凭证类型", Width: 110, MinWidth: 70},
+	{Title: "操作", Width: 64},
+}
+
+// table draws the context table: virtualized rows, keyed by context name so
+// the selection and sort follow rows through refreshes.
+func (a *App) table(c *ui.Context, t *ui.Theme) {
+	rows := a.visibleRows()
+	a.list.Sort = &a.sort
+	a.list.Selected = &a.tableSel
+	a.list.Key = func(row int) any { return rows[row].Name }
+	a.list.Selection = &a.sel
+	a.list.Label = func(row int) string { return rows[row].Name }
+
+	if len(rows) == 0 {
+		msg := "暂无 context，点击上方「导入配置」添加 kubeconfig"
+		if a.query != "" {
+			msg = "未找到匹配的 context"
+		} else if a.loadErr != "" {
+			msg = a.loadErr
+		}
+		ui.Column(c).Fill().Center().Gap(8).Padding(48).Children(func() {
+			ui.Text(c, msg).TextColor(t.TextMuted)
+		})
+		return
+	}
+
+	a.list.CellMenu = func(m *ui.Menu, row, col int) {
+		if row >= 0 && row < len(rows) {
+			a.contextMenu(m, rows[row])
+		}
+	}
+	if ui.Table(c, &a.list, tableColumns, len(rows), func(row, col int) {
+		ctx := rows[row]
+		switch col {
+		case 0:
+			ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
+				ui.Text(c, ctx.Name).Bold()
+				if ctx.Current {
+					ui.Badge(c, "当前")
+				}
+			})
+		case 1:
+			ui.Text(c, ctx.Server).SingleLine().TruncateStart().Tooltip(ctx.Server)
+		case 2:
+			ui.Text(c, ctx.User).SingleLine().TruncateStart()
+		case 3:
+			txt := ui.Text(c, ctx.Namespace)
+			if ctx.Namespace == "default" {
+				txt.TextColor(t.TextMuted)
+			}
+			txt.SingleLine().TruncateStart()
+		case 4:
+			ui.Badge(c, authLabel(ctx.AuthType))
+		case 5:
+			ui.MenuButton(c, "⋯", func(m *ui.Menu) {
+				a.contextMenu(m, ctx)
+			}).Label("操作 " + ctx.Name).Tooltip("操作")
+		}
+	}).Grow(1).Fill().Submitted() {
+		if a.tableSel >= 0 && a.tableSel < len(rows) {
+			a.openEdit(rows[a.tableSel].Name)
+		}
+	}
+}
+
+// contextMenu fills a row's action menu (the ⋯ button and the right-click
+// cell menu share it).
+func (a *App) contextMenu(m *ui.Menu, ctx kube.ContextInfo) {
+	name := ctx.Name
+	if ctx.Current {
+		m.Item("当前 context").Disabled(true)
+	} else if m.Item("切换为当前 context").Chosen() {
+		go a.switchContext(name)
+	}
+	if m.Item("编辑").Chosen() {
+		a.openEdit(name)
+	}
+	if m.Item("重命名").Chosen() {
+		a.openRename(name)
+	}
+	if m.Item("复制 kubeconfig").Chosen() {
+		go a.copyKubeconfig(name)
+	}
+	if m.Item("导出…").Chosen() {
+		go a.exportContexts([]string{name})
+	}
+	m.Separator()
+	if m.Item("删除…").Danger().Chosen() {
+		go a.confirmDelete(name)
+	}
+}
+
+// switchContext writes the current-context line and refreshes UI + tray.
+func (a *App) switchContext(name string) {
+	a.win.Update(func() { a.busySwitch[name] = true })
+	err := a.svc.SwitchContext(name)
+	a.win.Update(func() {
+		delete(a.busySwitch, name)
+		if err != nil {
+			a.toastError("切换失败：" + errText(err))
+			return
+		}
+		a.toastSuccess("已切换当前 context："+name, "")
+	})
+	if err == nil {
+		a.Refresh()
+		a.notifyChange()
+	}
+}
+
+// copyKubeconfig puts the context's standalone kubeconfig on the clipboard.
+func (a *App) copyKubeconfig(name string) {
+	a.win.Update(func() { a.busyCopy[name] = true })
+	yaml, err := a.svc.ContextKubeconfig(name)
+	if err == nil {
+		mygo.Clipboard.WriteText(yaml)
+	}
+	a.win.Update(func() {
+		delete(a.busyCopy, name)
+		if err != nil {
+			a.toastError("复制失败：" + errText(err))
+			return
+		}
+		a.toastSuccess("已复制 "+name+" 的 kubeconfig 到剪贴板", "")
+	})
+}
+
+// confirmDelete asks with the purge checkbox baked into the native dialog,
+// then deletes.
+func (a *App) confirmDelete(name string) {
+	res, err := mygo.Dialog.Message(mygo.MessageOptions{
+		Parent:  a.win,
+		Type:    mygo.MessageWarning,
+		Title:   "确认删除？此操作不可撤销",
+		Message: "删除 context " + name + "？",
+		Detail:  "删除前会自动备份当前配置，但请谨慎操作。",
+		Buttons:            []string{"再想想", "确认删除"},
+		DestructiveButtons: []int{1},
+		CheckboxLabel:      "同时清理不再被引用的 cluster / user",
+		CheckboxChecked:    true,
+	})
+	if err != nil || res.Button != 1 {
+		return
+	}
+	a.win.Update(func() { a.busyDelete[name] = true })
+	derr := a.svc.DeleteContext(name, res.CheckboxChecked)
+	a.win.Update(func() {
+		delete(a.busyDelete, name)
+		if derr != nil {
+			a.toastError("删除失败：" + errText(derr))
+			return
+		}
+		a.toastSuccess("已删除 context："+name, "")
+	})
+	if derr == nil {
+		a.Refresh()
+		a.notifyChange()
+	}
+}
+
+// exportContexts shows the native save dialog and writes the standalone
+// kubeconfig for the given contexts.
+func (a *App) exportContexts(names []string) {
+	path, err := a.svc.ExportContexts(names)
+	if err != nil {
+		a.win.Update(func() { a.toastError("导出失败：" + errText(err)) })
+		return
+	}
+	if path == "" {
+		a.win.Update(func() { a.queueToast(ui.Toast{Title: "已取消导出", Type: "info"}) })
+		return
+	}
+	a.win.Update(func() {
+		a.queueToast(ui.Toast{
+			Title:       "导出成功",
+			Description: path,
+			Type:        "success",
+			Action:      "打开文件夹",
+			OnAction:    func() { _ = a.svc.RevealPath(path) },
+		})
+	})
+}
+
+// authLabel maps the kubeconfig auth type to its display name, as the antd
+// build's authColors keys did.
+func authLabel(authType string) string {
+	switch authType {
+	case "token", "basic", "client-cert", "exec":
+		return authType
+	case "none":
+		return "none"
+	case "":
+		return "none"
+	default:
+		return authType
+	}
+}

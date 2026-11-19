@@ -1,0 +1,5 @@
+{
+  "name": "Kubeconfig Manager",
+  "identifier": "com.daixijun.kubeconfig-manager",
+  "out": "build/bin"
+}
