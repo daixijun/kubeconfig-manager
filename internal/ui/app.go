@@ -209,7 +209,7 @@ func (a *App) selectedNames() []string {
 
 // View is the window's root view.
 func (a *App) View(c *ui.Context) {
-	t := c.Theme()
+	t := a.customize(c)
 
 	// Toasts queued since the last frame.
 	for _, ts := range a.pendingToasts {
@@ -228,24 +228,27 @@ func (a *App) View(c *ui.Context) {
 }
 
 // header draws the top bar: title, current-context badge, config path and
-// the theme switcher.
+// the theme switcher, as a plain surface strip with a hairline separator.
 func (a *App) header(c *ui.Context, t *ui.Theme) {
-	ui.Row(c).FillWidth().Padding(12, 24).Gap(12).AlignItems(ui.Center).Background(t.Accent).Children(func() {
-		ui.Text(c, "Kubeconfig Manager").Bold().FontSize(15).TextColor(t.AccentText).Shrink(0)
-		if cur := a.current(); cur != nil {
-			ui.Badge(c, "当前："+cur.Name).TextColor(t.AccentText)
-		} else {
-			ui.Badge(c, "未设置当前 context").TextColor(t.AccentText)
-		}
-		ui.Spacer(c)
-		if a.configPath != "" {
-			ui.Text(c, shortenPath(a.configPath)).FontSize(12).TextColor(t.AccentText).
-				Opacity(0.75).SingleLine().Tooltip(a.configPath).
-				OnClick(func() { mygo.Clipboard.WriteText(a.configPath) })
-		}
-		if ui.Segmented(c, &a.themeMode, "跟随系统", "浅色", "深色").Changed() {
-			a.applyTheme()
-		}
+	ui.Column(c).FillWidth().Children(func() {
+		ui.Row(c).FillWidth().Padding(12, 24).Gap(12).AlignItems(ui.Center).Children(func() {
+			ui.Text(c, "Kubeconfig Manager").Bold().FontSize(15).Shrink(0)
+			if cur := a.current(); cur != nil {
+				ui.Badge(c, "当前："+cur.Name).Background(t.Accent.Alpha(0.14)).TextColor(t.Accent)
+			} else {
+				ui.Badge(c, "未设置当前 context")
+			}
+			ui.Spacer(c)
+			if a.configPath != "" {
+				ui.Text(c, shortenPath(a.configPath)).FontSize(12).TextColor(t.TextMuted).
+					SingleLine().Tooltip(a.configPath).
+					OnClick(func() { mygo.Clipboard.WriteText(a.configPath) })
+			}
+			if ui.Segmented(c, &a.themeMode, "跟随系统", "浅色", "深色").Changed() {
+				a.applyTheme()
+			}
+		})
+		ui.Box(c).FillWidth().Height(1).Background(t.Border)
 	})
 }
 

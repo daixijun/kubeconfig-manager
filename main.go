@@ -38,7 +38,7 @@ func main() {
 			Height:          720,
 			MinWidth:        880,
 			MinHeight:       560,
-			BackgroundColor: "light-dark(#f5f6fa, #1e1e1e)",
+			BackgroundColor: "light-dark(#f5f6f8, #1a1b1e)",
 			Content:         ui.View(app.View),
 		})
 		svc.AttachWindow(win)

@@ -9,6 +9,7 @@ import (
 
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
+	"github.com/egoist/mygo/ui/editor"
 	"github.com/daixijun/kubeconfig-manager/internal/kube"
 	"github.com/daixijun/kubeconfig-manager/internal/rbac"
 )
@@ -77,8 +78,9 @@ type rbacModal struct {
 	testing       bool
 	serverVersion string
 
-	busy   bool
-	result *rbac.CreateResult
+	busy     bool
+	result   *rbac.CreateResult
+	resultEd *editor.State // highlighted preview of result.Kubeconfig
 
 	// Create form drafts.
 	credential string // serviceaccount | certificate
@@ -114,8 +116,9 @@ func (m *rbacModal) reset(defaultContext string) {
 	m.nsOptions = []string{"default"}
 	m.testing = false
 	m.serverVersion = ""
-	m.busy = false
-	m.result = nil
+		m.busy = false
+		m.result = nil
+		m.resultEd = nil
 	m.credential = rbac.CredentialServiceAccount
 	m.username = ""
 	m.expiry = "1 年"
@@ -541,6 +544,7 @@ func (a *App) runRbacCreate() {
 			return
 		}
 		m.result = res
+		m.resultEd = newYamlViewer(res.Kubeconfig)
 	})
 }
 
@@ -622,9 +626,7 @@ func (a *App) rbacResultView(c *ui.Context) {
 		ui.Textf(c, "凭证有效期：%s", expiry)
 		ui.Textf(c, "新 context 名称：%s", r.ContextName)
 		ui.Text(c, "kubeconfig 内容（可在下方保存或导入）：").TextColor(t.TextMuted)
-		ui.Scroll(c).Height(220).Children(func() {
-			ui.Text(c, r.Kubeconfig)
-		})
+		editor.View(c, m.resultEd).Height(220).FillWidth()
 		ui.Row(c).Gap(8).Justify(ui.End).Children(func() {
 			if ui.Button(c, "复制 kubeconfig").Disabled(m.busy).Clicked() {
 				mygo.Clipboard.WriteText(r.Kubeconfig)

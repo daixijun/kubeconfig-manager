@@ -4,7 +4,7 @@
 
 ## 功能
 
-- **查看**：表格列出全部 context（名称 / API Server / 用户 / Namespace / 凭证类型），当前 context 高亮；可查看配置文件原文
+- **查看**：表格列出全部 context（名称 / API Server / 用户 / Namespace / 凭证类型），列宽随窗口自适应，当前 context 高亮；可查看配置文件原文（YAML 语法高亮、行号）
 - **添加 / 合并**：导入 kubeconfig 文件（系统文件对话框选择）或直接粘贴 YAML 内容，合并进当前配置；重名冲突支持 *自动重命名*（`ctx-a` → `ctx-a-1`）或 *覆盖同名*；内容完全相同的条目自动跳过
 - **切换**：一键设置 `current-context`（行操作菜单或系统托盘）
 - **修改**：编辑 API Server、Namespace、Token、用户名/密码、客户端证书/私钥与 CA 证书（支持 PEM 与 base64 粘贴，CA 与 insecure-skip-tls-verify 互斥）、跳过 TLS 校验；支持重命名 context
@@ -13,7 +13,7 @@
 - **复制**：行操作菜单一键把单个 context（含完整凭证）的 kubeconfig YAML 复制到剪贴板，免去落盘，可直接粘贴到终端或分享
 - **用户授权（RBAC）**：在选中的集群中创建用户并授权，一键生成新 kubeconfig——支持 *ServiceAccount 令牌*（永不过期或自定义有效期）与 *客户端证书*（提供集群 CA 证书 + 私钥签发，CN/O 映射用户与组）两种凭证；角色支持内置（view/edit/admin/cluster-admin）、绑定已有角色或自定义权限规则；授权范围可选命名空间内或集群级；生成的 kubeconfig 可保存为文件或直接导入当前配置。同时可按命名空间查看已有用户及其绑定角色、删除用户（ServiceAccount 级联清理令牌与绑定；证书用户仅解除授权，证书本身无法吊销）
 - **系统托盘**：菜单栏常驻图标，下拉菜单以 radio 单选直接切换当前 context，并提供打开主窗口 / 刷新列表 / 退出入口
-- **主题**：顶栏可切换浅色 / 深色 / 跟随系统（默认），界面实时跟随系统外观变化
+- **主题**：分层样式风格——浅色为浅灰底 + 白色面板、深色为多层灰 + 细边框，凭证类型徽章着色（token 蓝 / basic 紫 / client-cert 青 / exec 橙）；顶栏可切换浅色 / 深色 / 跟随系统（默认），实时跟随系统外观与强调色变化
 - **安全**：导入、删除、重命名、编辑等结构变更写入前自动备份到 `~/.kube/kube-backup/`（保留最近 20 份）；切换 current-context 只改一行，不产生备份
 
 管理的文件路径与 kubectl 一致：优先使用 `$KUBECONFIG` 的第一个路径，否则使用 `~/.kube/config`。窗口顶栏会显示实际管理的文件路径（点击复制）。
@@ -45,7 +45,7 @@ go test ./internal/...  # 单元测试（kube / rbac / ui 离屏渲染冒烟）
 - `internal/kube/` — 核心逻辑：加载/保存/备份、导入合并、删除清理、重命名、编辑、切换、导出（含单元测试）
 - `internal/rbac/` — 用户授权核心逻辑：集群连接（按 context 复用 kubectl 凭证）、ServiceAccount/证书用户创建、角色与绑定、令牌签发（长期 Secret / TokenRequest）、用户列表与级联删除、kubeconfig 生成（含单元测试）
 - `internal/services/` — 应用服务层，薄包装 `internal/kube` 与 `internal/rbac`；持有原生文件对话框（sheet 挂主窗口）与 Finder 定位
-- `internal/ui/` — MyGo Native UI 界面：App 状态 + 根视图、顶栏、工具栏、context 表格、导入/编辑/重命名/原文/RBAC 弹窗、主题切换（含离屏渲染冒烟测试）
+- `internal/ui/` — MyGo Native UI 界面：App 状态 + 根视图、顶栏、工具栏、context 表格（弹性列宽 + 图标操作）、导入/编辑/重命名/原文/RBAC 弹窗、分层主题与 Lucide 图标按钮（含离屏渲染冒烟测试）
 - `tray.go` — 系统托盘：radio 菜单构建/切换、5 秒文件轮询，图标嵌入自 `resources/trayicon.png`
 - `main.go` — 应用生命周期：窗口创建、关闭驻托盘（OnClose → Hide）、Dock 重开（OnActivate）、退出流程
 - `mygo.json` — MyGo 应用配置（名称 / Bundle ID / 输出目录）

@@ -31,6 +31,9 @@ internal/kube  ·  internal/rbac（核心逻辑 + 单元测试）
 - `internal/rbac/` — 用户授权核心逻辑：ServiceAccount/证书用户创建、角色与绑定、令牌签发、kubeconfig 生成
 - `internal/services/` — 应用服务层，只做薄包装 + 原生对话框（`mygo.Dialog`，sheet 挂主窗口）与 `Shell.ShowItemInFolder`；业务逻辑一律放 `internal/`，不要写进服务层
 - `internal/ui/app.go` — App 状态 struct（全部可变 UI 状态）+ 根视图；`Refresh()` 任何 goroutine 可调；UI 发起的 kubeconfig 变更后调 `notifyChange()`（main 把它接到托盘重建）
+- `internal/ui/theme.go` — 分层主题（浅色浅灰底+白色面板 / 深色多层灰+细边框，Accent 保持跟随系统）与凭证类型徽章配色（token 蓝 / basic 紫 / client-cert 青 / exec 橙，深色提亮）；每帧在 `View` 根部 `customize(c)` 重新应用
+- `internal/ui/icons.go` — Lucide 图标（内联 SVG，currentColor 跟随文字色）+ `iconButton`/`iconMenuButton` 扁平图标按钮（hover 着色）
+- `internal/ui/modals.go` `newYamlViewer` — `ui/editor` 只读 YAML 高亮查看器（原文弹窗与 RBAC 结果预览共用）；`editor.State`/Buffer 必须存 App 状态跨帧复用
 - `tray.go` — 系统托盘（radio 菜单/切换/5 秒轮询），图标来自 `resources/trayicon.png`
 - `main.go` — 生命周期：窗口创建、关闭驻托盘（`OnClose` → `PreventDefault`+`Hide`，`OnBeforeQuit` 置 quitting 标志）、Dock 重开（`App.OnActivate`）
 - `mygo.json` — 应用配置（名称/Bundle ID/输出目录）；`resources/icon.png`（1024²）与 `resources/trayicon.png` 由 `mygo build` 自动识别
@@ -40,6 +43,8 @@ internal/kube  ·  internal/rbac（核心逻辑 + 单元测试）
 - **线程模型**：view 每帧重建，可变状态全部在 `App` struct 上；后台结果用 `a.win.Update(func(){...})` 回到主线程改状态；**不要**在 view 构建期间做 IO，不要把 `ui.Element` 存进 struct（`go tool mygo vet` 会抓）
 - 服务方法成功修改 kubeconfig 后**必须**调用 `a.Refresh()` + `a.notifyChange()`（刷新表格 + 重建托盘菜单）；托盘侧轮询发现外部修改时反向调 `a.Refresh()`
 - 布局铁律：`Fill()` 是填满父容器**整个内容盒**（宽+高）——Column 里堆叠区块用 `FillWidth()`，占剩余高度用 `Grow(1)`，Row 里不要用 `Fill()`；主题色用 `t.Accent`/`t.Surface` 等（`t.Inverse` 实测不绘制背景）
+- 表格列宽：`TableColumn{Width: 0}` 是弹性列（平分剩余空间，至少 `MinWidth`），要表格随窗口拉伸就给宽列设 0；拖拽弹性列边缘会在本次会话内把它固化成固定列（`ListState.Columns.Widths`）
+- 图标按钮：`ButtonBase` + `.Children(ui.Icon)` + `Hovered()` 换色（参考 `icons.go`）；无内置图标集，需要新图标就从 Lucide 内联 SVG path 到 `icons.go`
 - 通知提示用 `c.AddToast(ui.Toast{...})`（默认视口由引擎自动渲染，不要自己调 `ToastViewportBase`）；确认框用 `mygo.Dialog.Message`（须在 goroutine 里调，主线程调用会死锁）
 
 ## 约定与 Gotchas

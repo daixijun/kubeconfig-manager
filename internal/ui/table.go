@@ -6,14 +6,15 @@ import (
 	"github.com/daixijun/kubeconfig-manager/internal/kube"
 )
 
-// tableColumns mirrors the antd build's six columns.
+// tableColumns: 名称 and API Server are flex columns (Width 0 shares the
+// room the fixed columns leave), so the table always spans the window.
 var tableColumns = []ui.TableColumn{
-	{Title: "名称", Width: 260, MinWidth: 120, Sortable: true},
-	{Title: "API Server", Width: 280, MinWidth: 120, Sortable: true},
-	{Title: "用户", Width: 130, MinWidth: 70},
-	{Title: "Namespace", Width: 110, MinWidth: 70},
-	{Title: "凭证类型", Width: 110, MinWidth: 70},
-	{Title: "操作", Width: 64},
+	{Title: "名称", Width: 0, MinWidth: 160, Sortable: true},
+	{Title: "API Server", Width: 0, MinWidth: 180, Sortable: true},
+	{Title: "用户", Width: 130, MinWidth: 80},
+	{Title: "Namespace", Width: 100, MinWidth: 70},
+	{Title: "凭证类型", Width: 100, MinWidth: 80},
+	{Title: "操作", Width: 160},
 }
 
 // table draws the context table: virtualized rows, keyed by context name so
@@ -51,7 +52,7 @@ func (a *App) table(c *ui.Context, t *ui.Theme) {
 			ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
 				ui.Text(c, ctx.Name).Bold()
 				if ctx.Current {
-					ui.Badge(c, "当前")
+					ui.Badge(c, "当前").Background(t.Accent.Alpha(0.14)).TextColor(t.Accent)
 				}
 			})
 		case 1:
@@ -65,11 +66,27 @@ func (a *App) table(c *ui.Context, t *ui.Theme) {
 			}
 			txt.SingleLine().TruncateStart()
 		case 4:
-			ui.Badge(c, authLabel(ctx.AuthType))
+			authBadge(c, t, ctx.AuthType)
 		case 5:
-			ui.MenuButton(c, "⋯", func(m *ui.Menu) {
-				a.contextMenu(m, ctx)
-			}).Label("操作 " + ctx.Name).Tooltip("操作")
+			// Flat icon actions for the common operations; the ⋯ button
+			// keeps the full menu (rename/export) one click away.
+			ui.Row(c).Gap(2).AlignItems(ui.Center).Children(func() {
+				if a.iconButton(c, iconSwitch, "切换为当前 context", ctx.Current || a.busySwitch[ctx.Name], false) {
+					go a.switchContext(ctx.Name)
+				}
+				if a.iconButton(c, iconEdit, "编辑", false, false) {
+					a.openEdit(ctx.Name)
+				}
+				if a.iconButton(c, iconCopy, "复制 kubeconfig", a.busyCopy[ctx.Name], false) {
+					go a.copyKubeconfig(ctx.Name)
+				}
+				if a.iconButton(c, iconTrash, "删除", a.busyDelete[ctx.Name], true) {
+					go a.confirmDelete(ctx.Name)
+				}
+				a.iconMenuButton(c, iconMore, "更多操作", func(m *ui.Menu) {
+					a.contextMenu(m, ctx)
+				})
+			})
 		}
 	}).Grow(1).Submitted() {
 		if a.tableSel >= 0 && a.tableSel < len(rows) {

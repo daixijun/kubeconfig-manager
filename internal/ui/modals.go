@@ -6,6 +6,7 @@ import (
 
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
+	"github.com/egoist/mygo/ui/editor"
 	"github.com/daixijun/kubeconfig-manager/internal/kube"
 )
 
@@ -19,10 +20,23 @@ type importState struct {
 	result   *kube.ImportResult
 }
 
-// rawState is the raw-kubeconfig viewer's state.
+// rawState is the raw-kubeconfig viewer's state; the editor holds the
+// highlight buffer and must persist across frames.
 type rawState struct {
 	loading bool
 	text    string
+	ed      *editor.State
+}
+
+// newYamlViewer builds a read-only, YAML-highlighted editor state for a
+// kubeconfig text (raw viewer and RBAC result preview share it).
+func newYamlViewer(text string) *editor.State {
+	st := &editor.State{
+		Buffer:   editor.NewBuffer(text),
+		ReadOnly: true,
+	}
+	st.Buffer.SetLanguage(editor.LanguageFor("kubeconfig.yaml"))
+	return st
 }
 
 func (a *App) openImport() {
@@ -41,7 +55,7 @@ func (a *App) openRaw() {
 				a.showRaw = false
 				return
 			}
-			a.raw = rawState{text: text}
+			a.raw = rawState{text: text, ed: newYamlViewer(text)}
 		})
 	}()
 }
@@ -187,10 +201,10 @@ func importResultView(c *ui.Context, st *importState) {
 	})
 }
 
-// rawModal: the read-only kubeconfig text with copy-all.
+// rawModal: the read-only kubeconfig with YAML highlighting and copy-all.
 func (a *App) rawModal(c *ui.Context) {
 	ui.Modal(c, &a.showRaw, func() {
-		ui.Column(c).Width(720).Height(520).Gap(10).Children(func() {
+		ui.Column(c).Width(820).Height(560).Gap(10).Children(func() {
 			ui.Row(c).AlignItems(ui.Center).Children(func() {
 				ui.Text(c, "kubeconfig 原文（只读）").Bold().FontSize(15).Grow(1)
 				if a.raw.text != "" {
@@ -205,7 +219,9 @@ func (a *App) rawModal(c *ui.Context) {
 			} else if a.raw.text == "" {
 				ui.Text(c, "（文件为空或不存在）").TextColor(c.Theme().TextMuted)
 			} else {
-				ui.TextArea(c, &a.raw.text).ReadOnly(true).Grow(1)
+				// The editor brings its own monospace font, scrolling and
+				// a highlight theme that follows light/dark.
+				editor.View(c, a.raw.ed).Grow(1).FillWidth()
 			}
 		})
 	})
