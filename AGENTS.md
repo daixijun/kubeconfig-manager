@@ -43,7 +43,7 @@ internal/kube  ·  internal/rbac（核心逻辑 + 单元测试）
 - **线程模型**：view 每帧重建，可变状态全部在 `App` struct 上；后台结果用 `a.win.Update(func(){...})` 回到主线程改状态；**不要**在 view 构建期间做 IO，不要把 `ui.Element` 存进 struct（`go tool mygo vet` 会抓）
 - 服务方法成功修改 kubeconfig 后**必须**调用 `a.Refresh()` + `a.notifyChange()`（刷新表格 + 重建托盘菜单）；托盘侧轮询发现外部修改时反向调 `a.Refresh()`
 - 布局铁律：`Fill()` 是填满父容器**整个内容盒**（宽+高）——Column 里堆叠区块用 `FillWidth()`，占剩余高度用 `Grow(1)`，Row 里不要用 `Fill()`；主题色用 `t.Accent`/`t.Surface` 等（`t.Inverse` 实测不绘制背景）
-- 表格列宽：`TableColumn{Width: 0}` 是弹性列（平分剩余空间，至少 `MinWidth`），要表格随窗口拉伸就给宽列设 0；拖拽弹性列边缘会在本次会话内把它固化成固定列（`ListState.Columns.Widths`）
+- 表格列宽：`TableColumn{Width: 0}` 是弹性列（平分剩余空间，至少 `MinWidth`），要表格随窗口拉伸就给宽列设 0；`Fixed: true` 的列钉在原位且不可拖拽。注意：拖动**任意**表头边缘会把该列之前的所有弹性列实测宽冻结进 `ListState.Columns.Widths`（弹性列因此固化、破坏「操作列贴右」布局）——`table()` 每帧清除弹性列的冻结宽度，列宽不可手动调整
 - 图标按钮：`ButtonBase` + `.Children(ui.Icon)` + `Hovered()` 换色（参考 `icons.go`）；无内置图标集，需要新图标就从 Lucide 内联 SVG path 到 `icons.go`
 - 通知提示用 `c.AddToast(ui.Toast{...})`（默认视口由引擎自动渲染，不要自己调 `ToastViewportBase`）；确认框用 `mygo.Dialog.Message`（须在 goroutine 里调，主线程调用会死锁）
 

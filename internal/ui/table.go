@@ -28,6 +28,17 @@ func (a *App) table(c *ui.Context, t *ui.Theme) {
 	a.list.Key = func(row int) any { return rows[row].Name }
 	a.list.Selection = &a.sel
 	a.list.Label = func(row int) string { return rows[row].Name }
+	// Dragging any header edge freezes the flex columns before it into
+	// Columns.Widths (so the dragged edge follows the pointer), which
+	// would unpin the fixed 操作 column from the right edge. The layout
+	// is app-designed and columns are not resizable: drop any frozen
+	// widths on the flex columns every frame. (Fixed columns ignore
+	// Widths and have no drag edge.)
+	for _, col := range tableColumns {
+		if !col.Fixed {
+			delete(a.list.Columns.Widths, col.Title) // TableColumn.ID unset, so id() is Title
+		}
+	}
 
 	if len(rows) == 0 {
 		msg := "暂无 context，点击上方「导入配置」添加 kubeconfig"
@@ -71,7 +82,7 @@ func (a *App) table(c *ui.Context, t *ui.Theme) {
 			authBadge(c, t, ctx.AuthType)
 		case 5:
 			// Flat icon actions for the common operations; the ⋯ button
-			// keeps the full menu (rename/export) one click away.
+			// keeps rename/delete one click away.
 			ui.Row(c).Gap(2).AlignItems(ui.Center).Children(func() {
 				if a.iconButton(c, iconSwitch, "切换为当前 context", ctx.Current || a.busySwitch[ctx.Name], false) {
 					go a.switchContext(ctx.Name)
@@ -82,8 +93,8 @@ func (a *App) table(c *ui.Context, t *ui.Theme) {
 				if a.iconButton(c, iconCopy, "复制 kubeconfig", a.busyCopy[ctx.Name], false) {
 					go a.copyKubeconfig(ctx.Name)
 				}
-				if a.iconButton(c, iconTrash, "删除", a.busyDelete[ctx.Name], true) {
-					go a.confirmDelete(ctx.Name)
+				if a.iconButton(c, iconExport, "导出 kubeconfig…", false, false) {
+					go a.exportContexts([]string{ctx.Name})
 				}
 				a.iconMenuButton(c, iconMore, "更多操作", func(m *ui.Menu) {
 					a.contextMenu(m, ctx)
@@ -97,26 +108,13 @@ func (a *App) table(c *ui.Context, t *ui.Theme) {
 	}
 }
 
-// contextMenu fills a row's action menu (the ⋯ button and the right-click
-// cell menu share it).
+// contextMenu fills a row's overflow menu (the ⋯ button and the
+// right-click cell menu share it): only the operations not already
+// flattened into the action row.
 func (a *App) contextMenu(m *ui.Menu, ctx kube.ContextInfo) {
 	name := ctx.Name
-	if ctx.Current {
-		m.Item("当前 context").Disabled(true)
-	} else if m.Item("切换为当前 context").Chosen() {
-		go a.switchContext(name)
-	}
-	if m.Item("编辑").Chosen() {
-		a.openEdit(name)
-	}
 	if m.Item("重命名").Chosen() {
 		a.openRename(name)
-	}
-	if m.Item("复制 kubeconfig").Chosen() {
-		go a.copyKubeconfig(name)
-	}
-	if m.Item("导出…").Chosen() {
-		go a.exportContexts([]string{name})
 	}
 	m.Separator()
 	if m.Item("删除…").Danger().Chosen() {
