@@ -33,7 +33,7 @@ func (a *App) table(c *ui.Context, t *ui.Theme) {
 		} else if a.loadErr != "" {
 			msg = a.loadErr
 		}
-		ui.Column(c).Fill().Center().Gap(8).Padding(48).Children(func() {
+		ui.Column(c).FillWidth().Grow(1).Center().Gap(8).Children(func() {
 			ui.Text(c, msg).TextColor(t.TextMuted)
 		})
 		return
@@ -71,7 +71,7 @@ func (a *App) table(c *ui.Context, t *ui.Theme) {
 				a.contextMenu(m, ctx)
 			}).Label("操作 " + ctx.Name).Tooltip("操作")
 		}
-	}).Grow(1).Fill().Submitted() {
+	}).Grow(1).Submitted() {
 		if a.tableSel >= 0 && a.tableSel < len(rows) {
 			a.openEdit(rows[a.tableSel].Name)
 		}

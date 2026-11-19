@@ -1,53 +1,54 @@
 # AGENTS.md
 
-Wails v3（Go + React 18 + Ant Design 5）macOS 桌面应用，管理 `~/.kube/config`：查看、添加/合并、切换、修改、删除、导出 kubeconfig context，并支持集群内用户授权（RBAC）。功能细节见 README.md。
+MyGo（纯 Go Native UI，无 WebView/无 cgo）macOS 桌面应用，管理 `~/.kube/config`：查看、添加/合并、切换、修改、删除、导出 kubeconfig context，并支持集群内用户授权（RBAC）。功能细节见 README.md。
 
 ## 常用命令
 
 ```bash
-wails3 task dev                    # 开发模式（前端热更新，Vite 端口 9245）
-wails3 task darwin:build              # 构建 macOS 产物到 bin/（默认 purego，无需 C 工具链）
-PUREGO=false wails3 task darwin:build # 回退到 cgo 构建
-go test ./internal/...             # 后端单元测试
-cd frontend && npx tsc --noEmit    # 前端类型检查
-cd frontend && npm run build       # 前端生产构建
-wails3 task common:generate:bindings # 重新生成 TS bindings
+go tool mygo dev        # 开发运行（改动自动重建重启）
+go tool mygo build      # 构建 .app + DMG 到 build/bin/
+go tool mygo vet        # 检查 UI 误用（Element/build 值存入状态等）
+go build ./...          # 普通 Go 编译（无构建标签要求）
+go vet ./...            # 静态检查
+go test ./internal/...  # 单元测试（kube / rbac / ui 离屏渲染冒烟）
 ```
 
-⚠️ 直接 `go build ./...` 会因缺少构建标签而失败，构建必须走 wails3 命令。离线检查请用 `go vet -tags purego ./...`（默认 purego 后端）或 `CGO_ENABLED=1 go vet ./...`。
+⚠️ MyGo 锁定 `v0.10.0`（go.mod 精确版本），要求 Go ≥ 1.27。框架较新，API 以模块缓存中
+`github.com/egoist/mygo@v0.10.0` 的源码为准（`ui/api_gen.go` 是全部组件 API 清单），
+文档站 https://mygo.run 可能滞后。
 
 ## 架构与分层
 
 ```
-frontend/src (React+antd)
+internal/ui (MyGo package ui 界面：App 状态 + 视图)
    │ 调用
-frontend/bindings (自动生成，勿手改)
-   │
-根目录服务层 kubeconfigservice.go / rbacservice.go（薄包装）
+internal/services (薄包装：原生对话框 / Finder 定位)
    │
 internal/kube  ·  internal/rbac（核心逻辑 + 单元测试）
 ```
 
 - `internal/kube/` — kubeconfig 全部核心逻辑：加载/保存/备份、导入合并、删除清理、重命名、编辑、切换、导出
 - `internal/rbac/` — 用户授权核心逻辑：ServiceAccount/证书用户创建、角色与绑定、令牌签发、kubeconfig 生成
-- 根目录 `*service.go` — Wails 服务层，只做薄包装 + 事件广播；业务逻辑一律放 `internal/`，不要写进服务层
-- `tray.go` — 系统托盘（菜单构建/切换/文件监听），图标来自 `build/trayicon.png`
-- `build/` — Wails 构建配置（`config.yml`、各平台 Taskfile）
+- `internal/services/` — 应用服务层，只做薄包装 + 原生对话框（`mygo.Dialog`，sheet 挂主窗口）与 `Shell.ShowItemInFolder`；业务逻辑一律放 `internal/`，不要写进服务层
+- `internal/ui/app.go` — App 状态 struct（全部可变 UI 状态）+ 根视图；`Refresh()` 任何 goroutine 可调；UI 发起的 kubeconfig 变更后调 `notifyChange()`（main 把它接到托盘重建）
+- `tray.go` — 系统托盘（radio 菜单/切换/5 秒轮询），图标来自 `resources/trayicon.png`
+- `main.go` — 生命周期：窗口创建、关闭驻托盘（`OnClose` → `PreventDefault`+`Hide`，`OnBeforeQuit` 置 quitting 标志）、Dock 重开（`App.OnActivate`）
+- `mygo.json` — 应用配置（名称/Bundle ID/输出目录）；`resources/icon.png`（1024²）与 `resources/trayicon.png` 由 `mygo build` 自动识别
 
 编辑守则：
 
-- 服务层方法成功修改 kubeconfig 后**必须**调用 `emitConfigChanged()` 广播 `kubeconfig:changed` 事件；托盘菜单与前端表格都靠它实时同步（事件在 `tray.go` 用 `application.RegisterEvent[string]` 注册，前端用 `Events.On(KubeconfigChanged)` 监听，常量由 bindings 生成）
-- 前端只从 `frontend/bindings/github.com/daixijun/kubeconfig-manager/...` 导入生成的类型与方法；该目录由 wails3 生成，勿手改。修改服务层（新增方法/字段/类型）后需运行 `wails3 task common:generate:bindings`
-- 升级 Wails 时三处版本必须同步：`go.mod` 的 wails 模块、本机 `wails3` CLI、`frontend/package.json` 的 `@wailsio/runtime`（固定精确版本，不要写 `latest`），否则 bindings 与运行时可能不匹配
-- 应用每 5 秒轮询配置文件，外部修改（如 `kubectl config use-context`）会自动反映到界面与托盘
+- **线程模型**：view 每帧重建，可变状态全部在 `App` struct 上；后台结果用 `a.win.Update(func(){...})` 回到主线程改状态；**不要**在 view 构建期间做 IO，不要把 `ui.Element` 存进 struct（`go tool mygo vet` 会抓）
+- 服务方法成功修改 kubeconfig 后**必须**调用 `a.Refresh()` + `a.notifyChange()`（刷新表格 + 重建托盘菜单）；托盘侧轮询发现外部修改时反向调 `a.Refresh()`
+- 布局铁律：`Fill()` 是填满父容器**整个内容盒**（宽+高）——Column 里堆叠区块用 `FillWidth()`，占剩余高度用 `Grow(1)`，Row 里不要用 `Fill()`；主题色用 `t.Accent`/`t.Surface` 等（`t.Inverse` 实测不绘制背景）
+- 通知提示用 `c.AddToast(ui.Toast{...})`（默认视口由引擎自动渲染，不要自己调 `ToastViewportBase`）；确认框用 `mygo.Dialog.Message`（须在 goroutine 里调，主线程调用会死锁）
 
 ## 约定与 Gotchas
 
-- 管理路径与 kubectl 一致：`$KUBECONFIG` 的第一个路径，否则 `~/.kube/config`（由 `kube.NewManager()` 解析）；窗口顶栏显示实际路径
+- 管理路径与 kubectl 一致：`$KUBECONFIG` 的第一个路径，否则 `~/.kube/config`（由 `kube.NewManager()` 解析）；窗口顶栏显示实际路径，点击复制
 - 导入、删除、重命名、编辑等结构变更写入前自动备份到 `~/.kube/kube-backup/`（保留最近 20 份）；切换 current-context 只改一行，不产生备份
-- 仅面向 macOS：托盘为模板图标（自动适配深浅菜单栏）；关闭主窗口后应用驻留托盘（`ApplicationShouldTerminateAfterLastWindowClosed: false`），Dock 点击重新打开，退出走托盘菜单
-- 构建产物最低要求 macOS 13 (Ventura)——Go 1.27 工具链的硬性下限；`build/darwin/Taskfile.yml` 的部署目标与 `Info.plist`/`Info.dev.plist` 的 `LSMinimumSystemVersion` 已同步为 13.0，勿单独回退其一
-- 编辑凭证时 CA 证书与 `insecure-skip-tls-verify` 互斥；PEM 与 base64 两种粘贴格式均支持
-- 前端 tsconfig：`strict` 开启但 `noImplicitAny: false`、`noUnusedParameters: false`；`verbatimModuleSyntax` 开启（类型导入必须用 `import type`）
-- 默认启用 Wails v3.1.0 的实验性 CGO-free 后端（`-tags purego` + `CGO_ENABLED=0`，由 `build/darwin/Taskfile.yml` 的 `PUREGO` 变量控制，默认 `true`）；构建不再需要 C 工具链，`PUREGO=false` 可回退 cgo。直接 `go vet/build` 必须带 `-tags purego`，否则 `internal/buildguard` 会拒绝 `CGO_ENABLED=0`
-- 关键依赖：Wails v3.1.0、client-go v0.37.0、Go 1.26
+- 仅面向 macOS：托盘为模板图标（`IconIsTemplate: true` 自动适配深浅菜单栏）；关闭主窗口后应用驻留托盘，Dock 点击重新打开（`OnActivate` + `hasVisibleWindows`），退出走托盘菜单（`RoleQuit`）
+- 构建产物最低要求 macOS 13 (Ventura)（沿自旧 Wails 版本的声明；MyGo 文档未标注下限，升版前需实测）
+- 编辑凭证时 CA 证书与 `insecure-skip-tls-verify` 互斥；PEM 与 base64 两种粘贴格式均支持；证书与私钥需成对填写（或同时留空）
+- RBAC 请求统一 60 秒超时（`services.RBACTimeout`）；证书凭证不支持永不过期，UI 层兜底 1 年
+- 应用每 5 秒轮询配置文件（`tray.go` `watchFile()`），外部修改（如 `kubectl config use-context`）自动反映到托盘与界面
+- 关键依赖：MyGo v0.10.0、client-go v0.37.0、Go ≥ 1.27

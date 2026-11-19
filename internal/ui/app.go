@@ -219,34 +219,28 @@ func (a *App) View(c *ui.Context) {
 
 	ui.Column(c).Fill().Children(func() {
 		a.header(c, t)
-		ui.Column(c).Fill().Padding(16, 24).Gap(12).Children(func() {
+		ui.Column(c).FillWidth().Grow(1).Padding(16, 24).Gap(12).Children(func() {
 			a.toolbar(c, t)
 			a.table(c, t)
 		})
 		a.modals(c)
-	})
-	ui.ToastViewportBase(c, func(viewport ui.Element, toasts []ui.Toast) {
-		viewport.Bottom(12).Right(12).ZIndex(100)
-		for _, ts := range toasts {
-			ui.ToastBase(c, ts)
-		}
 	})
 }
 
 // header draws the top bar: title, current-context badge, config path and
 // the theme switcher.
 func (a *App) header(c *ui.Context, t *ui.Theme) {
-	ui.Row(c).Fill().Padding(12, 24).Gap(12).AlignItems(ui.Center).Background(t.Inverse).Children(func() {
-		ui.Text(c, "Kubeconfig Manager").Bold().FontSize(15).TextColor(t.InverseText).Shrink(0)
+	ui.Row(c).FillWidth().Padding(12, 24).Gap(12).AlignItems(ui.Center).Background(t.Accent).Children(func() {
+		ui.Text(c, "Kubeconfig Manager").Bold().FontSize(15).TextColor(t.AccentText).Shrink(0)
 		if cur := a.current(); cur != nil {
-			ui.Badge(c, "当前："+cur.Name).TextColor(t.InverseText)
+			ui.Badge(c, "当前："+cur.Name).TextColor(t.AccentText)
 		} else {
-			ui.Badge(c, "未设置当前 context").TextColor(t.InverseText)
+			ui.Badge(c, "未设置当前 context").TextColor(t.AccentText)
 		}
 		ui.Spacer(c)
 		if a.configPath != "" {
-			ui.Text(c, shortenPath(a.configPath)).FontSize(12).TextColor(t.InverseText).
-				Opacity(0.65).SingleLine().Tooltip(a.configPath).
+			ui.Text(c, shortenPath(a.configPath)).FontSize(12).TextColor(t.AccentText).
+				Opacity(0.75).SingleLine().Tooltip(a.configPath).
 				OnClick(func() { mygo.Clipboard.WriteText(a.configPath) })
 		}
 		if ui.Segmented(c, &a.themeMode, "跟随系统", "浅色", "深色").Changed() {
@@ -275,7 +269,7 @@ func shortenPath(path string) string {
 // and refresh on the right.
 func (a *App) toolbar(c *ui.Context, t *ui.Theme) {
 	selected := a.selectedNames()
-	ui.Row(c).Fill().Gap(8).AlignItems(ui.Center).Children(func() {
+	ui.Row(c).FillWidth().Gap(8).AlignItems(ui.Center).Children(func() {
 		if ui.PrimaryButton(c, "导入配置").Clicked() {
 			a.openImport()
 		}
