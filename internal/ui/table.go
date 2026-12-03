@@ -28,6 +28,16 @@ func (a *App) table(c *ui.Context, t *ui.Theme) {
 	a.list.Key = func(row int) any { return rows[row].Name }
 	a.list.Selection = &a.sel
 	a.list.Label = func(row int) string { return rows[row].Name }
+	// The chosen row otherwise fills with the accent at full strength,
+	// drowning the credential badges (token's badge shares the accent
+	// blue). CellSelect + CellsStyle repaint the choice in a quiet accent
+	// tint instead, with text kept at its normal color.
+	selBg := t.Accent.Alpha(0.12)
+	if t.Dark {
+		selBg = t.Accent.Alpha(0.2)
+	}
+	a.list.CellSelect = true
+	a.list.CellsStyle = ui.CellsStyle{Row: selBg, Cell: selBg, CellText: t.Text}
 	// Dragging any header edge freezes the flex columns before it into
 	// Columns.Widths (so the dragged edge follows the pointer), which
 	// would unpin the fixed 操作 column from the right edge. The layout
@@ -58,26 +68,51 @@ func (a *App) table(c *ui.Context, t *ui.Theme) {
 			a.contextMenu(m, rows[row])
 		}
 	}
-	if ui.Table(c, &a.list, tableColumns, len(rows), func(row, col int) {
+	// clicked is the row whose cell took a plain click this frame
+	// (Element.RowClicked); a click that reports no real choice change
+	// hit the row already chosen, which toggles it off again.
+	clicked := -1
+	tbl := ui.Table(c, &a.list, tableColumns, len(rows), func(row, col int) {
 		ctx := rows[row]
 		switch col {
 		case 0:
 			ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
-				ui.Text(c, ctx.Name).Bold()
+				nameTxt := ui.Text(c, ctx.Name).Bold()
+				if nameTxt.RowClicked() {
+					clicked = row
+				}
 				if ctx.Current {
 					ui.Badge(c, "当前").Background(t.Accent.Alpha(0.14)).TextColor(t.Accent)
 				}
+				if a.iconButton(c, iconCopy, "复制集群名", false, false) {
+					go a.copyCell("集群名", ctx.Name)
+				}
 			})
 		case 1:
-			ui.Text(c, ctx.Server).SingleLine().TruncateStart().Tooltip(ctx.Server)
+			ui.Row(c).Gap(4).AlignItems(ui.Center).Children(func() {
+				txt := ui.Text(c, ctx.Server).SingleLine().TruncateStart()
+				if txt.RowClicked() {
+					clicked = row
+				}
+				if a.iconButton(c, iconCopy, "复制 API Server", false, false) {
+					go a.copyCell("API Server", ctx.Server)
+				}
+			})
 		case 2:
 			ui.Text(c, ctx.User).SingleLine().TruncateStart()
 		case 3:
-			txt := ui.Text(c, ctx.Namespace)
-			if ctx.Namespace == "default" {
-				txt.TextColor(t.TextMuted)
-			}
-			txt.SingleLine().TruncateStart()
+			ui.Row(c).Gap(4).AlignItems(ui.Center).Children(func() {
+				txt := ui.Text(c, ctx.Namespace).SingleLine().TruncateStart()
+				if ctx.Namespace == "default" {
+					txt.TextColor(t.TextMuted)
+				}
+				if txt.RowClicked() {
+					clicked = row
+				}
+				if ctx.Namespace != "" && a.iconButton(c, iconCopy, "复制 Namespace", false, false) {
+					go a.copyCell("Namespace", ctx.Namespace)
+				}
+			})
 		case 4:
 			authBadge(c, t, ctx.AuthType)
 		case 5:
@@ -101,7 +136,14 @@ func (a *App) table(c *ui.Context, t *ui.Theme) {
 				})
 			})
 		}
-	}).Grow(1).Submitted() {
+	}).Grow(1)
+	// A click on the row already chosen (Changed reports no new choice)
+	// deselects it; a genuine choice was made by the engine above.
+	if clicked >= 0 && clicked == a.tableSel && !tbl.Changed() {
+		a.tableSel = -1
+		a.sel.Clear()
+	}
+	if tbl.Submitted() {
 		if a.tableSel >= 0 && a.tableSel < len(rows) {
 			a.openEdit(rows[a.tableSel].Name)
 		}
@@ -154,6 +196,15 @@ func (a *App) copyKubeconfig(name string) {
 			return
 		}
 		a.toastSuccess("已复制 "+name+" 的 kubeconfig 到剪贴板", "")
+	})
+}
+
+// copyCell puts a single row field (cluster name, API server, namespace)
+// on the clipboard: the copy affordance of those columns' icon buttons.
+func (a *App) copyCell(label, text string) {
+	mygo.Clipboard.WriteText(text)
+	a.win.Update(func() {
+		a.queueToast(ui.Toast{Title: "已复制 " + label, Description: text, Type: "success"})
 	})
 }
 
