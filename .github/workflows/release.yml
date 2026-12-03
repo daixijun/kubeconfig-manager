@@ -1,0 +1,48 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    name: Build & Release
+    runs-on: macos-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Go
+        uses: actions/setup-go@v5
+        with:
+          go-version: '1.27'
+          cache: true
+
+      - name: Download dependencies
+        run: go mod download
+
+      - name: Build .app + DMG
+        run: go tool mygo build
+
+      - name: Find artifacts
+        id: artifacts
+        run: |
+          dmg=$(find build/bin -name '*.dmg' | head -1)
+          app=$(find build/bin -name '*.app' -maxdepth 1 | head -1)
+          zip -r -y "${dmg%.dmg}.app.zip" "$app"
+          echo "dmg=$dmg" >> "$GITHUB_OUTPUT"
+          echo "app_zip=${dmg%.dmg}.app.zip" >> "$GITHUB_OUTPUT"
+
+      - name: Create release and upload artifacts
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "${GITHUB_REF_NAME}" \
+            --title "${GITHUB_REF_NAME}" \
+            --generate-notes \
+            "${{ steps.artifacts.outputs.dmg }}" \
+            "${{ steps.artifacts.outputs.app_zip }}"
