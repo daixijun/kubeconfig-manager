@@ -90,7 +90,7 @@ func (a *App) table(c *ui.Context, t *ui.Theme) {
 			})
 		case 1:
 			ui.Row(c).Gap(4).AlignItems(ui.Center).Children(func() {
-				txt := ui.Text(c, ctx.Server).SingleLine().TruncateStart()
+				txt := ui.Text(c, ctx.Server).SingleLine()
 				if txt.RowClicked() {
 					clicked = row
 				}
@@ -99,10 +99,10 @@ func (a *App) table(c *ui.Context, t *ui.Theme) {
 				}
 			})
 		case 2:
-			ui.Text(c, ctx.User).SingleLine().TruncateStart()
+			ui.Text(c, ctx.User).SingleLine()
 		case 3:
 			ui.Row(c).Gap(4).AlignItems(ui.Center).Children(func() {
-				txt := ui.Text(c, ctx.Namespace).SingleLine().TruncateStart()
+				txt := ui.Text(c, ctx.Namespace).SingleLine()
 				if ctx.Namespace == "default" {
 					txt.TextColor(t.TextMuted)
 				}
