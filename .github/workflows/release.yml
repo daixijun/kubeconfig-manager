@@ -32,10 +32,14 @@ jobs:
         id: artifacts
         run: |
           dmg=$(find build/bin -name '*.dmg' | head -1)
-          app=$(find build/bin -name '*.app' -maxdepth 1 | head -1)
-          zip -r -y "${dmg%.dmg}.app.zip" "$app"
+          app=$(find build/bin -name '*.app' -type d | head -1)
+          [ -n "$dmg" ] && [ -n "$app" ] || { echo "artifacts not found"; ls -R build/bin; exit 1; }
+          app_dir=$(dirname "$app")
+          app_name=$(basename "$app")
+          app_zip="$PWD/${app_name%.app}.app.zip"
+          (cd "$app_dir" && zip -r -y "$app_zip" "$app_name")
           echo "dmg=$dmg" >> "$GITHUB_OUTPUT"
-          echo "app_zip=${dmg%.dmg}.app.zip" >> "$GITHUB_OUTPUT"
+          echo "app_zip=$app_zip" >> "$GITHUB_OUTPUT"
 
       - name: Create release and upload artifacts
         env:
