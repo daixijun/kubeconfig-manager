@@ -6,3 +6,6 @@ build/bin/
 .zcode/
 .task/
 bin/
+
+# zcode planning artifacts
+.zcode/
