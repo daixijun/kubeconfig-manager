@@ -33,11 +33,11 @@
 ```bash
 go tool mygo dev        # 开发运行（改动自动重建重启）
 go tool mygo build      # 构建 .app 与 DMG 到 build/bin/
-go tool mygo vet        # 检查 UI 代码误用（Element 存入状态等）
+go tool mygo vet        # 检查 UI 代码误用（信号读写位置等）
 go test ./internal/...  # 单元测试（kube / rbac / ui 离屏渲染冒烟）
 ```
 
-> MyGo 锁定 `v0.10.0`（`go.mod` 精确版本）。它是纯 Go 无 cgo 框架，界面由 GPU 直接绘制
+> MyGo 锁定 `v1.0.0-beta.14`（`go.mod` 精确版本；MyGo 1.0 目前为预发布版）。它是纯 Go 无 cgo 框架，界面由 GPU 直接绘制
 > （macOS 上为 Metal），不使用系统 WebView，无 HTML/JS 前端。
 
 ## 项目结构

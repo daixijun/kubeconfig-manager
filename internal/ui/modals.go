@@ -6,26 +6,45 @@ import (
 
 	"github.com/daixijun/kubeconfig-manager/internal/kube"
 	"github.com/egoist/mygo"
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/editor"
 )
 
-// importState is the import modal's draft and result state.
-type importState struct {
-	policy   kube.ConflictPolicy
-	fileName string
-	fileText string
-	pasted   string
-	busy     bool
-	result   *kube.ImportResult
+// importSession is the import dialog's draft and result state, made anew
+// for each import.
+type importSession struct {
+	policy   *ui.Signal[kube.ConflictPolicy]
+	fileName *ui.Signal[string]
+	fileText *ui.Signal[string]
+	pasted   *ui.Signal[string]
+	busy     *ui.Signal[bool]
+	result   *ui.Signal[*kube.ImportResult] // nil until it succeeded
 }
 
-// rawState is the raw-kubeconfig viewer's state; the editor holds the
-// highlight buffer and must persist across frames.
-type rawState struct {
-	loading bool
-	text    string
-	ed      *editor.State
+func newImportSession() *importSession {
+	return &importSession{
+		policy:   ui.NewSignal(kube.ConflictRename),
+		fileName: ui.NewSignal(""),
+		fileText: ui.NewSignal(""),
+		pasted:   ui.NewSignal(""),
+		busy:     ui.NewSignal(false),
+		result:   ui.NewSignal[*kube.ImportResult](nil),
+	}
+}
+
+// rawSession is the raw-kubeconfig viewer's state; the editor holds the
+// highlight buffer and lives as long as the viewer is open.
+type rawSession struct {
+	loading *ui.Signal[bool]
+	text    *ui.Signal[string]
+	ed      *editor.State // set once the text arrived
+}
+
+// renameSession is the rename dialog's draft.
+type renameSession struct {
+	name    string // the context being renamed
+	newName *ui.Signal[string]
 }
 
 // newYamlViewer builds a read-only, YAML-highlighted editor state for a
@@ -39,11 +58,11 @@ func newYamlViewer(text string) *editor.State {
 	return st
 }
 
-// The direct-entry editor's line metrics. At the default line height
-// (13pt × 1.5) mygo rounds each line to 20 DIPs on a 1x display but 19.5
-// on a 2x one, so a height that is a whole number of lines on the one
-// scale cuts through the last line on the other; a fixed line height keeps
-// the editor's height whole lines on every scale.
+// The direct-entry editor's line metrics. The editor's default line
+// height rounds to 20 DIPs on a 1x display but 19.5 on a 2x one, so a
+// height that is a whole number of lines on the one scale cuts through
+// the last line on the other; a fixed line height keeps the editor's
+// height whole lines on every scale.
 const (
 	editorFontSize  = 13
 	editorLineDPs   = 20
@@ -69,93 +88,94 @@ func newYamlEditor(placeholder string) *editor.State {
 }
 
 func (a *App) openImport() {
-	a.importDraft = importState{policy: kube.ConflictRename}
-	a.showImport = true
+	a.importing.Set(newImportSession())
 }
 
 func (a *App) openRaw() {
-	a.raw = rawState{loading: true}
-	a.showRaw = true
+	st := &rawSession{loading: ui.NewSignal(true), text: ui.NewSignal("")}
+	a.rawView.Set(st)
 	go func() {
 		text, err := a.svc.ReadRaw()
-		a.win.Update(func() {
+		a.post(func() {
 			if err != nil {
 				a.toastError("读取失败：" + errText(err))
-				a.showRaw = false
+				a.rawView.Set(nil)
 				return
 			}
-			a.raw = rawState{text: text, ed: newYamlViewer(text)}
+			st.ed = newYamlViewer(text)
+			st.text.Set(text)
+			st.loading.Set(false)
 		})
 	}()
 }
 
 func (a *App) openRename(name string) {
-	a.renameName = name
-	a.renameNew = name
-	a.renameOpen = true
+	a.renaming.Set(&renameSession{name: name, newName: ui.NewSignal(name)})
 }
 
-// modals renders every modal; closed ones cost one pointer check each.
-func (a *App) modals(c *ui.Context) {
-	a.importModal(c)
-	a.rawModal(c)
-	a.renameModal(c)
-	a.editModal(c)
-	a.rbacModal(c)
+// modals mounts each dialog; a closed one shows nothing until its signal
+// holds a session again.
+func (a *App) modals() {
+	a.importModal()
+	a.rawModal()
+	a.renameModal()
+	a.editModal()
+	a.rbacModal()
 }
 
 // importModal: pick a file or paste YAML, choose the conflict policy, then
 // merge into the managed kubeconfig.
-func (a *App) importModal(c *ui.Context) {
-	st := &a.importDraft
-	ui.Modal(c, &a.showImport, func() {
-		if st.result != nil {
-			importResultView(c, st)
-			ui.Row(c).Gap(8).Justify(ui.End).Margin(16, 0, 0, 0).Children(func() {
-				if ui.Button(c, "继续导入").Clicked() {
-					a.openImport()
-				}
-				if ui.PrimaryButton(c, "完成").Clicked() {
-					a.showImport = false
-				}
+func (a *App) importModal() {
+	ui.DialogFor(a.importing, func(st *importSession, panel ui.Element) {
+		panel.Style(s.Width(560))
+		ui.Show(func() bool { return st.result.Get() != nil }, func() {
+			ui.Column().Style(s.Width(s.Fill), s.Gap(12)).Children(func() {
+				importResultView(st.result.Peek())
+				ui.Row().Style(s.Gap(8), s.Justify(s.End)).Children(func() {
+					ui.Button("继续导入").OnClick(a.openImport)
+					ui.PrimaryButton("完成").OnClick(func() { a.importing.Set(nil) })
+				})
 			})
-			return
-		}
+		}, func() {
+			a.importForm(st)
+		})
+	})
+}
 
-		ui.Column(c).Width(560).Gap(12).Children(func() {
-			ui.Text(c, "导入 kubeconfig").Bold().FontSize(15)
-			ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
-				if ui.Button(c, "选择文件…").Disabled(st.busy).Clicked() {
-					go a.pickImportFile()
-				}
-				if st.fileName != "" {
-					ui.Text(c, st.fileName).TextColor(c.Theme().TextMuted).SingleLine().TruncateStart().Grow(1)
-				} else {
-					ui.Text(c, "支持 .yaml / .yml / .txt，读取后合并进当前配置").FontSize(12).TextColor(c.Theme().TextMuted).Grow(1)
-				}
+func (a *App) importForm(st *importSession) {
+	ui.Column().Style(s.Width(s.Fill), s.Gap(12)).Children(func() {
+		ui.Text("导入 kubeconfig").Style(s.FontWeight(s.Bold), s.FontSize(15))
+		ui.Row().Style(s.Gap(8), s.Align(s.Center)).Children(func() {
+			ui.Button("选择文件…").Disabled(st.busy).OnClick(func() {
+				go a.pickImportFile(st)
 			})
-			ta := ui.TextArea(c, &st.pasted).Height(120).Grow(1).
-				Placeholder("或直接粘贴内容：apiVersion: v1\nkind: Config\nclusters: ...")
-			ta.Disabled(st.fileText != "")
-			ui.RadioGroup(c, func() {
-				ui.Text(c, "重名冲突处理：").Bold()
-				ui.Radio(c, &st.policy, kube.ConflictRename, "自动重命名（保留原有条目，新条目加后缀，如 ctx-a → ctx-a-1）")
-				ui.Radio(c, &st.policy, kube.ConflictOverwrite, "覆盖同名条目")
+			ui.Show(func() bool { return st.fileName.Get() != "" }, func() {
+				ui.Text(st.fileName).Style(s.TextColor(s.Palette.TextMuted), s.SingleLine(true), s.Grow(1)).TruncateStart()
+			}, func() {
+				ui.Text("支持 .yaml / .yml / .txt，读取后合并进当前配置").Style(s.FontSize(12), s.TextColor(s.Palette.TextMuted), s.Grow(1))
 			})
-			ui.Row(c).Gap(8).Justify(ui.End).Children(func() {
-				if ui.Button(c, "取消").Clicked() {
-					a.showImport = false
-				}
-				if ui.PrimaryButton(c, "导入").Disabled(st.busy).Clicked() {
-					go a.runImport()
-				}
+		})
+		ui.TextArea(st.pasted).
+			Placeholder("或直接粘贴内容：apiVersion: v1\nkind: Config\nclusters: ...").
+			Disabled(func() bool { return st.fileText.Get() != "" }).
+			Style(s.Height(120), s.Grow(1))
+
+		ui.RadioGroup(func() {
+			ui.Text("重名冲突处理：").Style(s.FontWeight(s.Bold))
+			ui.Radio(st.policy, kube.ConflictRename, "自动重命名（保留原有条目，新条目加后缀，如 ctx-a → ctx-a-1）")
+			ui.Radio(st.policy, kube.ConflictOverwrite, "覆盖同名条目")
+		})
+		ui.Row().Style(s.Gap(8), s.Justify(s.End)).Children(func() {
+			ui.Button("取消").OnClick(func() { a.importing.Set(nil) })
+			ui.PrimaryButton("导入").Disabled(st.busy).OnClick(func() {
+				go a.runImport(st)
 			})
 		})
 	})
 }
 
 // pickImportFile asks for a kubeconfig file and reads it into the draft.
-func (a *App) pickImportFile() {
+func (a *App) pickImportFile(st *importSession) {
 	paths, err := mygo.Dialog.Open(mygo.OpenDialogOptions{
 		Parent: a.win,
 		Title:  "选择 kubeconfig 文件",
@@ -167,37 +187,37 @@ func (a *App) pickImportFile() {
 		return
 	}
 	data, err := os.ReadFile(paths[0])
-	a.win.Update(func() {
+	a.post(func() {
 		if err != nil {
 			a.toastError("读取文件失败：" + errText(err))
 			return
 		}
-		a.importDraft.fileText = string(data)
-		a.importDraft.fileName = baseName(paths[0])
-		a.importDraft.pasted = ""
+		st.fileText.Set(string(data))
+		st.fileName.Set(baseName(paths[0]))
+		st.pasted.Set("")
 	})
 }
 
 // runImport merges the draft content and shows the four-way result.
-func (a *App) runImport() {
-	st := &a.importDraft
-	content := strings.TrimSpace(st.fileText)
+func (a *App) runImport(st *importSession) {
+	content := strings.TrimSpace(st.fileText.Peek())
 	if content == "" {
-		content = strings.TrimSpace(st.pasted)
+		content = strings.TrimSpace(st.pasted.Peek())
 	}
 	if content == "" {
-		a.win.Update(func() { a.queueToast(ui.Toast{Title: "请选择文件或粘贴 kubeconfig 内容", Type: "info"}) })
+		a.post(func() { a.toast(ui.Toast{Title: "请选择文件或粘贴 kubeconfig 内容", Type: "info"}) })
 		return
 	}
-	a.win.Update(func() { st.busy = true })
-	res, err := a.svc.Import(content, st.policy)
-	a.win.Update(func() {
-		st.busy = false
+	policy := st.policy.Peek()
+	a.post(func() { st.busy.Set(true) })
+	res, err := a.svc.Import(content, policy)
+	a.post(func() {
+		st.busy.Set(false)
 		if err != nil {
 			a.toastError("导入失败：" + errText(err))
 			return
 		}
-		st.result = res
+		st.result.Set(res)
 	})
 	if err == nil {
 		a.Refresh()
@@ -206,15 +226,13 @@ func (a *App) runImport() {
 }
 
 // importResultView shows the added/renamed/overwritten/unchanged summary.
-func importResultView(c *ui.Context, st *importState) {
-	t := c.Theme()
-	r := st.result
-	ui.Column(c).Width(560).Gap(8).Children(func() {
-		ui.Text(c, "导入完成").Bold().FontSize(15).TextColor(t.Success)
+func importResultView(r *kube.ImportResult) {
+	ui.Column().Style(s.Width(s.Fill), s.Gap(8)).Children(func() {
+		ui.Text("导入完成").Style(s.FontWeight(s.Bold), s.FontSize(15), s.TextColor(s.Palette.Success))
 		line := func(label string, names []string) {
-			ui.Row(c).Gap(6).AlignItems(ui.Start).Children(func() {
-				ui.Textf(c, "%s（%d 个）：", label, len(names)).Shrink(0)
-				ui.Text(c, strings.Join(names, "、")).TextColor(t.TextMuted).Grow(1)
+			ui.Row().Style(s.Gap(6), s.Align(s.Start)).Children(func() {
+				ui.Textf("%s（%d 个）：", label, len(names)).Style(s.NoShrink(true))
+				ui.Text(strings.Join(names, "、")).Style(s.TextColor(s.Palette.TextMuted), s.Grow(1))
 			})
 		}
 		line("新增", r.Added)
@@ -231,68 +249,74 @@ func importResultView(c *ui.Context, st *importState) {
 }
 
 // rawModal: the read-only kubeconfig with YAML highlighting and copy-all.
-func (a *App) rawModal(c *ui.Context) {
-	ui.Modal(c, &a.showRaw, func() {
-		ui.Column(c).Width(820).Height(560).Gap(10).Children(func() {
-			ui.Row(c).AlignItems(ui.Center).Children(func() {
-				ui.Text(c, "kubeconfig 原文（只读）").Bold().FontSize(15).Grow(1)
-				if a.raw.text != "" {
-					if ui.Button(c, "复制全文").Clicked() {
-						mygo.Clipboard.WriteText(a.raw.text)
-						a.queueToast(ui.Toast{Title: "已复制到剪贴板", Type: "success"})
-					}
-				}
+func (a *App) rawModal() {
+	ui.DialogFor(a.rawView, func(st *rawSession, panel ui.Element) {
+		// The dialog's default look caps the panel at 560 wide; the
+		// viewer outgrows that. Its height stays within what a window of
+		// the minimum size leaves a dialog.
+		panel.Style(s.Width(820), s.MaxWidth(820))
+		ui.Column().Style(s.Width(s.Fill), s.Gap(10)).Children(func() {
+			ui.Row().Style(s.Align(s.Center)).Children(func() {
+				ui.Text("kubeconfig 原文（只读）").Style(s.FontWeight(s.Bold), s.FontSize(15), s.Grow(1))
+				ui.Show(func() bool { return st.text.Get() != "" }, func() {
+					ui.Button("复制全文").OnClick(func() {
+						mygo.Clipboard.WriteText(st.text.Peek())
+						a.toast(ui.Toast{Title: "已复制到剪贴板", Type: "success"})
+					})
+				})
 			})
-			if a.raw.loading {
-				ui.Spinner(c)
-			} else if a.raw.text == "" {
-				ui.Text(c, "（文件为空或不存在）").TextColor(c.Theme().TextMuted)
-			} else {
-				// The editor brings its own monospace font, scrolling and
-				// a highlight theme that follows light/dark.
-				editor.View(c, a.raw.ed).Grow(1).FillWidth()
-			}
+			ui.Show(st.loading, func() {
+				ui.Spinner()
+			}, func() {
+				ui.Show(func() bool { return st.text.Get() == "" }, func() {
+					ui.Text("（文件为空或不存在）").Style(s.TextColor(s.Palette.TextMuted))
+				}, func() {
+					// The editor brings its own monospace font, scrolling
+					// and a highlight theme that follows light/dark.
+					editor.View(st.ed).Style(s.Width(s.Fill), s.Height(460))
+				})
+			})
 		})
 	})
 }
 
 // renameModal: one text field with dedupe validation.
-func (a *App) renameModal(c *ui.Context) {
-	ui.Modal(c, &a.renameOpen, func() {
-		name := a.renameName
-		invalid := ""
-		trimmed := strings.TrimSpace(a.renameNew)
-		if trimmed == "" {
-			invalid = "名称不能为空"
-		} else if trimmed != name {
-			for _, ctx := range a.contexts {
+func (a *App) renameModal() {
+	ui.DialogFor(a.renaming, func(st *renameSession, panel ui.Element) {
+		panel.Style(s.Width(400))
+		name := st.name
+		// invalid is the reason the new name cannot be saved, "" once it
+		// can; it follows the draft and the context list.
+		invalid := ui.NewMemoFunc(func() string {
+			trimmed := strings.TrimSpace(st.newName.Get())
+			switch {
+			case trimmed == "":
+				return "名称不能为空"
+			case trimmed == name:
+				return ""
+			}
+			for _, ctx := range a.contexts.Get() {
 				if ctx.Name == trimmed {
-					invalid = "该名称已存在"
-					break
+					return "该名称已存在"
 				}
 			}
-		}
+			return ""
+		}, nil)
 		submit := func() {
-			if invalid != "" || trimmed == name {
-				a.renameOpen = false
+			if invalid.Peek() != "" || strings.TrimSpace(st.newName.Peek()) == name {
+				a.renaming.Set(nil)
 				return
 			}
-			go a.runRename(name, trimmed)
+			go a.runRename(name, strings.TrimSpace(st.newName.Peek()))
 		}
-		ui.Column(c).Width(400).Gap(12).Children(func() {
-			ui.Text(c, "重命名 context").Bold().FontSize(15)
-			ui.Field(c, "新名称", func() {
-				if ui.TextInput(c, &a.renameNew).AutoFocus().Placeholder("输入新的 context 名称").Submitted() {
-					submit()
-				}
+		ui.Column().Style(s.Width(s.Fill), s.Gap(12)).Children(func() {
+			ui.Text("重命名 context").Style(s.FontWeight(s.Bold), s.FontSize(15))
+			ui.Field("新名称", func() {
+				ui.TextInput(st.newName).Placeholder("输入新的 context 名称").OnSubmit(submit).AutoFocus()
 			}).Error(invalid)
-			ui.Row(c).Gap(8).Justify(ui.End).Children(func() {
-				if ui.Button(c, "取消").Clicked() {
-					a.renameOpen = false
-				}
-				if ui.PrimaryButton(c, "确定").Disabled(invalid != "").Clicked() {
-					submit()
-				}
+			ui.Row().Style(s.Gap(8), s.Justify(s.End)).Children(func() {
+				ui.Button("取消").OnClick(func() { a.renaming.Set(nil) })
+				ui.PrimaryButton("确定").Disabled(func() bool { return invalid.Get() != "" }).OnClick(submit)
 			})
 		})
 	})
@@ -301,12 +325,12 @@ func (a *App) renameModal(c *ui.Context) {
 // runRename writes the new name and refreshes UI + tray.
 func (a *App) runRename(oldName, newName string) {
 	err := a.svc.RenameContext(oldName, newName)
-	a.win.Update(func() {
+	a.post(func() {
 		if err != nil {
 			a.toastError("重命名失败：" + errText(err))
 			return
 		}
-		a.renameOpen = false
+		a.renaming.Set(nil)
 		a.toastSuccess("已重命名："+oldName+" → "+newName, "")
 	})
 	if err == nil {

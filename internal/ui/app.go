@@ -1,88 +1,94 @@
 // Package ui implements the application's native interface with MyGo's
-// package ui: the window content is rebuilt from the App state on every
-// frame, so all mutable data lives here and only ever changes on the main
-// thread (view actions run in place, service results arrive through
-// Window.Update).
+// package ui. Since MyGo 1.0 the view is retained and signal-driven: View
+// runs once, and the elements follow the signals kept on App. Those are
+// written on the window's thread only (handlers run there, service
+// results arrive through App.post).
 package ui
 
 import (
 	"fmt"
+	"slices"
 	"sort"
 	"strings"
 
-	"github.com/egoist/mygo"
-	"github.com/egoist/mygo/ui"
 	"github.com/daixijun/kubeconfig-manager/internal/kube"
 	"github.com/daixijun/kubeconfig-manager/internal/services"
+	"github.com/egoist/mygo"
+	s "github.com/egoist/mygo/style"
+	"github.com/egoist/mygo/ui"
 )
 
-// App holds every piece of UI state: the context list, the table's
-// selection/sort/search and the draft state of each modal.
+// App holds every piece of UI state as signals: the context list, the
+// table's selection/sort/search and the open dialog of each modal.
 type App struct {
 	svc *services.Services
 	win *mygo.Window
+	// ctx is the window's ui context, taken as the view is first made;
+	// post uses it when no window is attached (tests).
+	ctx *ui.Context
 
 	// onChange is invoked after a UI-initiated kubeconfig mutation so the
 	// main package can rebuild the tray menu.
 	onChange func()
 
 	// Data.
-	configPath string
-	contexts   []kube.ContextInfo
-	loading    bool
-	loadErr    string
+	configPath *ui.Signal[string]
+	contexts   *ui.Signal[[]kube.ContextInfo]
+	loading    *ui.Signal[bool]
+	loadErr    *ui.Signal[string]
 
 	// Theme: 0 = system, 1 = light, 2 = dark.
-	themeMode int
+	themeMode *ui.Signal[int]
 
-	// Table state. The selection is keyed by context name, so it follows
+	// Table state. The selection is a set of context names, so it follows
 	// rows across sorting and filtering.
-	list     ui.ListState
-	sel      ui.Selection[string]
-	sort     ui.SortOrder
-	tableSel int
-	query    string
+	query *ui.Signal[string]
+	sort  *ui.Signal[ui.SortOrder]
+	sel   *ui.Set[string]
+	// rows applies query and sort to contexts.
+	rows *ui.Memo[[]kube.ContextInfo]
 
-	// Modal switches.
-	showImport bool
-	showRaw    bool
-	showRbac   bool
-	editName   string // "" when closed
-	editOpen   bool
-	renameName string // "" when closed
-	renameOpen bool
+	// Open dialogs: each holds its session while it shows, nil when
+	// closed (ui.DialogFor).
+	importing *ui.Signal[*importSession]
+	rawView   *ui.Signal[*rawSession]
+	renaming  *ui.Signal[*renameSession]
+	editing   *ui.Signal[*editState]
+	rbac      *ui.Signal[*rbacModal]
 
-	importDraft importState
-	raw         rawState
-	renameNew   string
-	edit        editState
-
-	// Toasts queued by goroutines (win.Update) are drained into the
-	// viewport by the view on the next frame.
-	pendingToasts []ui.Toast
-
-	rbac rbacModal
-
-	// Tracks in-flight single-context operations to disable their buttons.
-	busySwitch map[string]bool
-	busyCopy   map[string]bool
-	busyDelete map[string]bool
+	// In-flight single-context operations, by context name.
+	busySwitch *ui.Set[string]
+	busyCopy   *ui.Set[string]
+	busyDelete *ui.Set[string]
 }
 
 // NewApp creates the application state around the given services.
 func NewApp(svc *services.Services) *App {
 	a := &App{
 		svc:        svc,
-		busySwitch: map[string]bool{},
-		busyCopy:   map[string]bool{},
-		busyDelete: map[string]bool{},
+		configPath: ui.NewSignal(""),
+		contexts:   ui.NewSignalFunc([]kube.ContextInfo(nil), slices.Equal[[]kube.ContextInfo]),
+		loading:    ui.NewSignal(false),
+		loadErr:    ui.NewSignal(""),
+		themeMode:  ui.NewSignal(0),
+		query:      ui.NewSignal(""),
+		sort:       ui.NewSignal(ui.SortOrder{}),
+		sel:        ui.NewSet[string](),
+		importing:  ui.NewSignal[*importSession](nil),
+		rawView:    ui.NewSignal[*rawSession](nil),
+		renaming:   ui.NewSignal[*renameSession](nil),
+		editing:    ui.NewSignal[*editState](nil),
+		rbac:       ui.NewSignal[*rbacModal](nil),
+		busySwitch: ui.NewSet[string](),
+		busyCopy:   ui.NewSet[string](),
+		busyDelete: ui.NewSet[string](),
 	}
-	a.list.RoundRows = true
+	a.rows = ui.NewMemoFunc(func() []kube.ContextInfo { return filterSort(a.contexts.Get(), a.query.Get(), a.sort.Get()) }, slices.Equal[[]kube.ContextInfo])
 	return a
 }
 
 // Attach wires the main window: service results are applied with
-// win.Update, and dialogs attach to it as sheets.
+// Window.Update, and dialogs attach to it as sheets.
 func (a *App) Attach(win *mygo.Window) { a.win = win }
 
 // SetOnChange registers the callback fired after UI-initiated kubeconfig
@@ -97,30 +103,43 @@ func (a *App) ShowWindow() {
 	}
 }
 
+// post runs fn on the window's thread, where signals are written. Safe
+// to call from any goroutine.
+func (a *App) post(fn func()) {
+	switch {
+	case a.win != nil:
+		a.win.Update(fn)
+	case a.ctx != nil:
+		a.ctx.Post(fn)
+	default:
+		fn()
+	}
+}
+
 // Refresh reloads the context list and config path off the UI thread.
 // Safe to call from any goroutine, any number of times.
 func (a *App) Refresh() {
-	a.win.Update(func() { a.loading = true })
+	a.post(func() { a.loading.Set(true) })
 	go func() {
 		list, err := a.svc.ListContexts()
 		path := a.svc.GetConfigPath()
-		a.win.Update(func() {
-			a.loading = false
+		a.post(func() {
+			a.loading.Set(false)
 			if err != nil {
-				a.loadErr = errText(err)
-			} else {
-				a.loadErr = ""
-				a.contexts = list
-				a.configPath = path
-				// Drop selection entries whose context vanished.
-				live := map[string]bool{}
-				for _, c := range list {
-					live[c.Name] = true
-				}
-				for name := range a.sel.All() {
-					if !live[name] {
-						a.sel.Remove(name)
-					}
+				a.loadErr.Set(errText(err))
+				return
+			}
+			a.loadErr.Set("")
+			a.contexts.Set(list)
+			a.configPath.Set(path)
+			// Drop selection entries whose context vanished.
+			live := map[string]bool{}
+			for _, c := range list {
+				live[c.Name] = true
+			}
+			for _, name := range a.sel.PeekKeys() {
+				if !live[name] {
+					a.sel.Delete(name)
 				}
 			}
 		})
@@ -134,16 +153,15 @@ func (a *App) notifyChange() {
 	}
 }
 
-// queueToast records a toast for the next frame; called on the main thread
-// from win.Update closures.
-func (a *App) queueToast(t ui.Toast) { a.pendingToasts = append(a.pendingToasts, t) }
+// toast shows a toast; called on the window's thread.
+func (a *App) toast(t ui.Toast) { ui.Current().AddToast(t) }
 
 func (a *App) toastSuccess(title, desc string) {
-	a.queueToast(ui.Toast{Title: title, Description: desc, Type: "success"})
+	a.toast(ui.Toast{Title: title, Description: desc, Type: "success"})
 }
 
 func (a *App) toastError(title string) {
-	a.queueToast(ui.Toast{Title: title, Type: "error", Timeout: -1})
+	a.toast(ui.Toast{Title: title, Type: "error", Timeout: -1})
 }
 
 // errText renders an error for display, trimming wrapper noise.
@@ -156,19 +174,38 @@ func errText(err error) string {
 
 // current returns the current context, or nil.
 func (a *App) current() *kube.ContextInfo {
-	for i := range a.contexts {
-		if a.contexts[i].Current {
-			return &a.contexts[i]
+	for _, c := range a.contexts.Peek() {
+		if c.Current {
+			return &c
 		}
 	}
 	return nil
 }
 
-// visibleRows applies the search filter and sort; called from the view.
-func (a *App) visibleRows() []kube.ContextInfo {
-	q := strings.ToLower(strings.TrimSpace(a.query))
-	rows := make([]kube.ContextInfo, len(a.contexts))
-	copy(rows, a.contexts)
+// isCurrent reports whether name is the current-context; for bindings.
+func (a *App) isCurrent(name string) bool {
+	for _, c := range a.contexts.Get() {
+		if c.Name == name {
+			return c.Current
+		}
+	}
+	return false
+}
+
+// currentName returns the current context's name, "" when unset.
+func (a *App) currentName() string {
+	for _, c := range a.contexts.Get() {
+		if c.Current {
+			return c.Name
+		}
+	}
+	return ""
+}
+
+// filterSort applies the search filter and sort to the contexts.
+func filterSort(all []kube.ContextInfo, query string, order ui.SortOrder) []kube.ContextInfo {
+	q := strings.ToLower(strings.TrimSpace(query))
+	rows := slices.Clone(all)
 	if q != "" {
 		kept := rows[:0]
 		for _, c := range rows {
@@ -179,18 +216,18 @@ func (a *App) visibleRows() []kube.ContextInfo {
 		}
 		rows = kept
 	}
-	asc := !a.sort.Descending
+	asc := !order.Descending
 	less := func(x, y string) bool {
 		if asc {
 			return x < y
 		}
 		return x > y
 	}
-	switch a.sort.Column {
+	switch order.Column {
 	case "server":
 		sort.SliceStable(rows, func(i, j int) bool { return less(rows[i].Server, rows[j].Server) })
 	default: // "name" or unset: keep the kubeconfig's order when unsorted
-		if a.sort.Column != "" {
+		if order.Column != "" {
 			sort.SliceStable(rows, func(i, j int) bool { return less(rows[i].Name, rows[j].Name) })
 		}
 	}
@@ -199,56 +236,62 @@ func (a *App) visibleRows() []kube.ContextInfo {
 
 // selectedNames returns the chosen context names in a stable order.
 func (a *App) selectedNames() []string {
-	names := make([]string, 0, a.sel.Len())
-	for n := range a.sel.All() {
-		names = append(names, n)
-	}
+	names := slices.Clone(a.sel.PeekKeys())
 	sort.Strings(names)
 	return names
 }
 
-// View is the window's root view.
-func (a *App) View(c *ui.Context) {
-	t := a.customize(c)
+// View is the window's root view. It runs once; what changes is bound to
+// the signals above.
+func (a *App) View() {
+	c := ui.Current()
+	a.ctx = c
+	accent := ui.Untrack(func() s.Color { return c.Preferences().Accent })
+	c.SetThemes(appTheme(false).WithAccent(accent), appTheme(true).WithAccent(accent))
+	// The app's own light/dark switch sits on top of the engine's theme;
+	// it is applied as the user moves it (a native call, which waits for
+	// the app in a test).
+	ui.Watch(a.themeMode.Get, func(mode, prev int) {
+		if mode != prev {
+			a.applyTheme(mode)
+		}
+	})
 
-	// Toasts queued since the last frame.
-	for _, ts := range a.pendingToasts {
-		c.AddToast(ts)
-	}
-	a.pendingToasts = nil
+	// Radius and the like never change with the switch; read them once.
+	t := ui.Untrack(func() *ui.Theme { return c.Theme() })
 
-	ui.Column(c).Fill().Children(func() {
-		a.header(c, t)
-		ui.Column(c).FillWidth().Grow(1).Padding(16, 24).Gap(12).Children(func() {
-			a.toolbar(c, t)
-			a.table(c, t)
+	ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill)).Children(func() {
+		a.header(t)
+		ui.Column().Style(s.Width(s.Fill), s.Grow(1), s.Padding(16, 24), s.Gap(12)).Children(func() {
+			a.toolbar(t)
+			a.table(t)
 		})
-		a.modals(c)
+		a.modals()
 	})
 }
 
 // header draws the top bar: title, current-context badge, config path and
 // the theme switcher, as a plain surface strip with a hairline separator.
-func (a *App) header(c *ui.Context, t *ui.Theme) {
-	ui.Column(c).FillWidth().Children(func() {
-		ui.Row(c).FillWidth().Padding(12, 24).Gap(12).AlignItems(ui.Center).Children(func() {
-			ui.Text(c, "Kubeconfig Manager").Bold().FontSize(15).Shrink(0)
-			if cur := a.current(); cur != nil {
-				ui.Badge(c, "当前："+cur.Name).Background(t.Accent.Alpha(0.14)).TextColor(t.Accent)
-			} else {
-				ui.Badge(c, "未设置当前 context")
-			}
-			ui.Spacer(c)
-			if a.configPath != "" {
-				ui.Text(c, shortenPath(a.configPath)).FontSize(12).TextColor(t.TextMuted).
-					SingleLine().Tooltip(a.configPath).
-					OnClick(func() { mygo.Clipboard.WriteText(a.configPath) })
-			}
-			if ui.Segmented(c, &a.themeMode, "跟随系统", "浅色", "深色").Changed() {
-				a.applyTheme()
-			}
+func (a *App) header(t *ui.Theme) {
+	ui.Column().Style(s.Width(s.Fill)).Children(func() {
+		ui.Row().Style(s.Width(s.Fill), s.Padding(12, 24), s.Gap(12), s.Align(s.Center)).Children(func() {
+			ui.Text("Kubeconfig Manager").Style(s.FontWeight(s.Bold), s.FontSize(15), s.NoShrink(true))
+			ui.Show(func() bool { return a.currentName() != "" }, func() {
+				ui.Badge(func() string { return "当前：" + a.currentName() }).
+					Style(s.Background(s.Palette.Accent.Alpha(0.14)), s.TextColor(s.Palette.Accent))
+			}, func() {
+				ui.Badge("未设置当前 context")
+			})
+			ui.Spacer()
+			ui.Show(func() bool { return a.configPath.Get() != "" }, func() {
+				ui.Text(func() string { return shortenPath(a.configPath.Get()) }).
+					Style(s.FontSize(12), s.TextColor(s.Palette.TextMuted), s.SingleLine(true)).
+					Tooltip(func() string { return a.configPath.Get() }).
+					OnClick(func() { mygo.Clipboard.WriteText(a.configPath.Peek()) })
+			})
+			a.themeSwitcher(t)
 		})
-		ui.Box(c).FillWidth().Height(1).Background(t.Border)
+		ui.Box().Style(s.Width(s.Fill), s.Height(1), s.Background(s.Palette.Border))
 	})
 }
 
@@ -256,50 +299,87 @@ func (a *App) header(c *ui.Context, t *ui.Theme) {
 // long paths.
 func shortenPath(path string) string {
 	const max = 44
-	s := path
-	if i := strings.Index(s, "/Users/"); i == 0 {
-		if j := strings.Index(s[1:], "/"); j >= 0 {
-			s = "~" + s[1+j:]
+	p := path
+	if i := strings.Index(p, "/Users/"); i == 0 {
+		if j := strings.Index(p[1:], "/"); j >= 0 {
+			p = "~" + p[1+j:]
 		}
 	}
-	if len(s) <= max {
-		return s
+	if len(p) <= max {
+		return p
 	}
-	return s[:14] + "…" + s[len(s)-24:]
+	return p[:14] + "…" + p[len(p)-24:]
 }
 
 // toolbar draws the action bar: import/export/raw/rbac on the left, search
 // and refresh on the right.
-func (a *App) toolbar(c *ui.Context, t *ui.Theme) {
-	selected := a.selectedNames()
-	ui.Row(c).FillWidth().Gap(8).AlignItems(ui.Center).Children(func() {
-		if ui.PrimaryButton(c, "导入配置").Clicked() {
-			a.openImport()
-		}
-		if ui.Button(c, fmt.Sprintf("导出选中（%d）", len(selected))).Disabled(len(selected) == 0).Clicked() {
-			go a.exportContexts(selected)
-		}
-		if ui.Button(c, "查看原文").Clicked() {
-			a.openRaw()
-		}
-		if ui.Button(c, "用户授权").Disabled(len(a.contexts) == 0).Clicked() {
-			a.openRbac()
-		}
-		ui.Spacer(c)
-		ui.SearchField(c, &a.query).Width(260).Placeholder("搜索名称 / 集群 / 服务器 / 用户")
-		if a.query != "" {
-			ui.Textf(c, "匹配 %d / %d", len(a.visibleRows()), len(a.contexts)).FontSize(12).TextColor(t.TextMuted).Shrink(0)
-		}
-		if ui.Button(c, "刷新").Disabled(a.loading).Clicked() {
-			a.Refresh()
-		}
+func (a *App) toolbar(t *ui.Theme) {
+	ui.Row().Style(s.Width(s.Fill), s.Gap(8), s.Align(s.Center)).Children(func() {
+		iconButtonLabel("导入配置", iconImport, true).OnClick(a.openImport)
+		iconButtonLabel(func() string { return fmt.Sprintf("导出选中（%d）", a.sel.Len()) }, iconExport, false).
+			Disabled(func() bool { return a.sel.PeekLen() == 0 }).
+			OnClick(func() { go a.exportContexts(a.selectedNames()) })
+		iconButtonLabel("查看原文", iconRaw, false).OnClick(a.openRaw)
+		iconButtonLabel("用户授权", iconRbac, false).
+			Disabled(func() bool { return len(a.contexts.Get()) == 0 }).
+			OnClick(a.openRbac)
+		ui.Spacer()
+		ui.SearchField(a.query).Placeholder("搜索名称 / 集群 / 服务器 / 用户").Style(s.Width(260))
+		ui.Show(func() bool { return a.query.Get() != "" }, func() {
+			ui.Text(func() string {
+				return fmt.Sprintf("匹配 %d / %d", len(a.rows.Get()), len(a.contexts.Get()))
+			}).Style(s.FontSize(12), s.TextColor(s.Palette.TextMuted), s.NoShrink(true))
+		})
+		iconButtonLabel("刷新", iconRefresh, false).Disabled(a.loading).OnClick(a.Refresh)
+	})
+}
+
+// themeSwitcher is the segmented control choosing where the app's
+// appearance follows: the system, light or dark, each an icon in a
+// segment; the chosen one is tinted.
+func (a *App) themeSwitcher(t *ui.Theme) {
+	ui.Row().Style(s.BorderWidth(1), s.BorderColor(s.Palette.Border), s.Radius(t.Radius), s.Overflow(s.Clip)).
+		Children(func() {
+			for i, choice := range []struct {
+				label string
+				icon  *ui.SVG
+			}{{"跟随系统", iconSystem}, {"浅色", iconSun}, {"深色", iconMoon}} {
+				i := i
+				ui.ButtonBase().Label(choice.label).Tooltip(choice.label).
+					Style(s.Grow(1), s.Padding(t.Space(1.5), t.Space(3)), s.Align(s.Center), s.Justify(s.Center),
+						s.TextColor(s.Palette.TextMuted),
+						s.When(func() bool { return a.themeMode.Get() == i }, s.Background(s.Palette.SurfaceHover), s.TextColor(s.Palette.Text)),
+						s.Hover(s.TextColor(s.Palette.Text))).
+					OnClick(func() { a.themeMode.Set(i) }).
+					Children(func() { ui.Icon(choice.icon).Style(s.FontSize(15)) })
+			}
+		})
+}
+
+// iconButtonLabel is a toolbar button with an icon before its label;
+// primary gives it the primary look (导入配置).
+func iconButtonLabel[V ui.StringValue](label V, icon *ui.SVG, primary bool) ui.Element {
+	// Made once: an element is mounted as it is made, so a Button made
+	// and then swapped for a PrimaryButton would stay as an empty button.
+	var btn ui.Element
+	if primary {
+		btn = ui.PrimaryButton("")
+	} else {
+		btn = ui.Button("")
+	}
+	return btn.Label(label).Children(func() {
+		ui.Icon(icon).Style(s.FontSize(14))
+		ui.Text(label).Style(s.NoWrap(true))
 	})
 }
 
 // applyTheme switches the whole app appearance; native UI follows it
 // automatically, like the antd build's ThemeProvider did.
-func (a *App) applyTheme() {
-	switch a.themeMode {
+func (a *App) applyTheme(mode int) {
+	if a.win == nil {
+		return
+	}
+	switch mode {
 	case 1:
 		mygo.Theme.SetSource(mygo.ThemeLight)
 	case 2:

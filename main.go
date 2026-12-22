@@ -6,10 +6,10 @@ package main
 import (
 	"log"
 
-	"github.com/egoist/mygo"
-	"github.com/egoist/mygo/ui"
 	"github.com/daixijun/kubeconfig-manager/internal/services"
 	appui "github.com/daixijun/kubeconfig-manager/internal/ui"
+	"github.com/egoist/mygo"
+	"github.com/egoist/mygo/ui"
 )
 
 func main() {

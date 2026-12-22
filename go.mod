@@ -3,7 +3,7 @@ module github.com/daixijun/kubeconfig-manager
 go 1.27.3
 
 require (
-	github.com/egoist/mygo v0.11.1
+	github.com/egoist/mygo v1.0.0-beta.14
 	k8s.io/api v0.37.3
 	k8s.io/apimachinery v0.37.3
 	k8s.io/client-go v0.37.3

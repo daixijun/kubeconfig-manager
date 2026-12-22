@@ -4,14 +4,16 @@ import (
 	"fmt"
 	"os"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 
-	"github.com/egoist/mygo"
-	"github.com/egoist/mygo/ui"
-	"github.com/egoist/mygo/ui/editor"
 	"github.com/daixijun/kubeconfig-manager/internal/kube"
 	"github.com/daixijun/kubeconfig-manager/internal/rbac"
+	"github.com/egoist/mygo"
+	s "github.com/egoist/mygo/style"
+	"github.com/egoist/mygo/ui"
+	"github.com/egoist/mygo/ui/editor"
 )
 
 const (
@@ -31,8 +33,8 @@ var builtinRoles = []string{
 
 var builtinRoleNames = []string{"view", "edit", "admin", "cluster-admin"}
 
-var expiryOptions = []string{"永不过期（长期 Secret 令牌）", "30 天", "1 年", "10 年", "自定义（天）…"}
-var expiryOptionsCert = []string{"30 天", "1 年", "10 年", "自定义（天）…"}
+var expiryOptions = []string{expiryNever, "30 天", "1 年", "10 年", expiryCustom}
+var expiryOptionsCert = []string{"30 天", "1 年", "10 年", expiryCustom}
 
 var apiGroupOptions = []string{
 	"core（核心 API 组：pods/services 等）", "apps（deployments 等）", "batch（jobs/cronjobs）",
@@ -53,92 +55,124 @@ var verbOptions = []string{
 }
 
 var (
-	saNamePattern    = regexp.MustCompile(`^[a-z0-9]([-a-z0-9]*[a-z0-9])?$`)
-	roleNamePattern  = regexp.MustCompile(`^[a-z0-9]([-a-z0-9.]*[a-z0-9])?$`)
-	roleLabelRe      = regexp.MustCompile(`^([a-z0-9.-]+) — `)
-	clusterRoleMark  = "（ClusterRole）"
+	saNamePattern   = regexp.MustCompile(`^[a-z0-9]([-a-z0-9]*[a-z0-9])?$`)
+	roleNamePattern = regexp.MustCompile(`^[a-z0-9]([-a-z0-9.]*[a-z0-9])?$`)
+	roleLabelRe     = regexp.MustCompile(`^([a-z0-9.-]+) — `)
+	clusterRoleMark = "（ClusterRole）"
 )
 
 // rbacRuleDraft is one editable permission rule row.
 type rbacRuleDraft struct {
-	apiGroup string
-	resource string
-	verb     string
+	apiGroup *ui.Signal[string]
+	resource *ui.Signal[string]
+	verb     *ui.Signal[string]
 }
 
-// rbacModal is the RBAC dialog's full state: header pickers, the create
-// form, its result and the users table.
+func newRule(apiGroup, resource, verb string) *rbacRuleDraft {
+	return &rbacRuleDraft{
+		apiGroup: ui.NewSignal(apiGroup),
+		resource: ui.NewSignal(resource),
+		verb:     ui.NewSignal(verb),
+	}
+}
+
+// sameRules reports whether two rule lists hold the same rows in the same
+// order (the rows' own signals change on their own).
+func sameRules(a, b []*rbacRuleDraft) bool {
+	return slices.Equal(a, b)
+}
+
+// sameUsers reports whether two user lists are the same, role bindings
+// included.
+func sameUsers(a, b []rbac.UserSummary) bool {
+	return slices.EqualFunc(a, b, func(x, y rbac.UserSummary) bool {
+		return x.Name == y.Name && x.Kind == y.Kind && x.CreationTime == y.CreationTime &&
+			slices.Equal(x.Roles, y.Roles)
+	})
+}
+
+// roleModes are the role sources the 角色来源 switch offers, in its order.
+var roleModes = []string{rbac.RoleModeBuiltin, rbac.RoleModeExisting, rbac.RoleModeCustom}
+
+const expiryNever = "永不过期（长期 Secret 令牌）"
+const expiryCustom = "自定义（天）…"
+
+// rbacModal is the RBAC dialog's full state, made anew each time it opens:
+// header pickers, the create form, its result and the users table.
 type rbacModal struct {
-	open        bool
-	tab         int // 0 = 创建用户, 1 = 已有用户
-	contextName string
-	namespace   string
-	nsOptions   []string
+	tab         *ui.Signal[int] // 0 = 创建用户, 1 = 已有用户
+	contextName *ui.Signal[string]
+	namespace   *ui.Signal[string]
+	nsOptions   *ui.Signal[[]string]
 
-	testing       bool
-	serverVersion string
+	testing       *ui.Signal[bool]
+	serverVersion *ui.Signal[string]
 
-	busy     bool
-	result   *rbac.CreateResult
-	resultEd *editor.State // highlighted preview of result.Kubeconfig
+	busy     *ui.Signal[bool]
+	result   *ui.Signal[*rbac.CreateResult] // nil until a user was created
+	resultEd *editor.State                  // highlighted preview of result.Kubeconfig
 
 	// Create form drafts.
-	credential string // serviceaccount | certificate
-	username   string
-	expiry     string
-	customDays float64
-	scope      string // namespace | cluster
-	roleMode   string // builtin | existing | custom
-	roleModeIdx int   // Segmented index over builtin | existing | custom
-	builtin    string
-	existing   string
-	existingOptions []string
-	customName string
-	rules      []rbacRuleDraft
-	caCertPath string
-	caCertPEM  string
-	caKeyPath  string
-	caKeyPEM   string
-	tried      bool
+	credential      *ui.Signal[string] // serviceaccount | certificate
+	username        *ui.Signal[string]
+	expiry          *ui.Signal[string]
+	customDays      *ui.Signal[float64]
+	scope           *ui.Signal[string] // namespace | cluster
+	roleModeIdx     *ui.Signal[int]    // 角色来源 switch index
+	builtin         *ui.Signal[string]
+	existing        *ui.Signal[string]
+	existingOptions *ui.Signal[[]string]
+	customName      *ui.Signal[string]
+	rules           *ui.Signal[[]*rbacRuleDraft]
+	caCertPath      *ui.Signal[string]
+	caCertPEM       *ui.Signal[string]
+	caKeyPath       *ui.Signal[string]
+	caKeyPEM        *ui.Signal[string]
+	tried           *ui.Signal[bool]
 
-	// Users panel.
-	users        []rbac.UserSummary
-	usersLoading bool
+	// Users panel. usersLoaded/usersKey are plain: they say which
+	// context/namespace combination the users slice holds.
+	users        *ui.Signal[[]rbac.UserSummary]
+	usersLoading *ui.Signal[bool]
 	usersLoaded  bool
-	usersKey     string
-	deleting     string
+	loadedKey    string
+	deleting     *ui.Signal[string]
 }
 
-func (m *rbacModal) reset(defaultContext string) {
-	m.tab = 0
-	m.contextName = defaultContext
-	m.namespace = "default"
-	m.nsOptions = []string{"default"}
-	m.testing = false
-	m.serverVersion = ""
-		m.busy = false
-		m.result = nil
-		m.resultEd = nil
-	m.credential = rbac.CredentialServiceAccount
-	m.username = ""
-	m.expiry = "1 年"
-	m.customDays = 365
-	m.scope = rbac.ScopeNamespace
-	m.roleModeIdx = 0
-	m.builtin = builtinRoles[0]
-	m.existing = ""
-	m.existingOptions = nil
-	m.customName = ""
-	m.rules = []rbacRuleDraft{{apiGroup: apiGroupOptions[0], resource: "pods", verb: "list"}}
-	m.caCertPath, m.caCertPEM = "", ""
-	m.caKeyPath, m.caKeyPEM = "", ""
-	m.tried = false
-	m.users = nil
-	m.usersLoading = false
-	m.usersLoaded = false
-	m.usersKey = ""
-	m.deleting = ""
+func newRbacModal(defaultContext string) *rbacModal {
+	return &rbacModal{
+		tab:             ui.NewSignal(0),
+		contextName:     ui.NewSignal(defaultContext),
+		namespace:       ui.NewSignal("default"),
+		nsOptions:       ui.NewSignalFunc([]string{"default"}, slices.Equal[[]string]),
+		testing:         ui.NewSignal(false),
+		serverVersion:   ui.NewSignal(""),
+		busy:            ui.NewSignal(false),
+		result:          ui.NewSignal[*rbac.CreateResult](nil),
+		credential:      ui.NewSignal(rbac.CredentialServiceAccount),
+		username:        ui.NewSignal(""),
+		expiry:          ui.NewSignal("1 年"),
+		customDays:      ui.NewSignal(float64(365)),
+		scope:           ui.NewSignal(rbac.ScopeNamespace),
+		roleModeIdx:     ui.NewSignal(0),
+		builtin:         ui.NewSignal(builtinRoles[0]),
+		existing:        ui.NewSignal(""),
+		existingOptions: ui.NewSignalFunc([]string(nil), slices.Equal[[]string]),
+		customName:      ui.NewSignal(""),
+		rules:           ui.NewSignalFunc([]*rbacRuleDraft{newRule(apiGroupOptions[0], "pods", "list")}, sameRules),
+		caCertPath:      ui.NewSignal(""),
+		caCertPEM:       ui.NewSignal(""),
+		caKeyPath:       ui.NewSignal(""),
+		caKeyPEM:        ui.NewSignal(""),
+		tried:           ui.NewSignal(false),
+		users:           ui.NewSignalFunc([]rbac.UserSummary(nil), sameUsers),
+		usersLoading:    ui.NewSignal(false),
+		deleting:        ui.NewSignal(""),
+	}
 }
+
+// roleMode is the role source the form shows.
+func (m *rbacModal) roleMode() string { return roleModes[m.roleModeIdx.Get()] }
 
 func (a *App) openRbac() {
 	def := ""
@@ -147,28 +181,31 @@ func (a *App) openRbac() {
 	} else if cur := a.current(); cur != nil {
 		def = cur.Name
 	}
-	a.rbac.reset(def)
-	a.showRbac = true
-	if def != "" {
-		go a.loadRbacMeta()
+	a.openRbacWith(def)
+}
+
+func (a *App) openRbacWith(defaultContext string) {
+	m := newRbacModal(defaultContext)
+	a.rbac.Set(m)
+	if defaultContext != "" {
+		go a.loadRbacMeta(m)
 	}
 }
 
 // loadRbacMeta fetches namespaces and role names for the chosen context.
-func (a *App) loadRbacMeta() {
-	m := &a.rbac
-	ctxName := rbacContextName(m.contextName)
-	ns := m.namespace
+func (a *App) loadRbacMeta(m *rbacModal) {
+	ctxName := rbacContextName(m.contextName.Peek())
+	ns := m.namespace.Peek()
 	nsList, err := a.svc.RbacListNamespaces(ctxName)
 	roles, _ := a.svc.RbacListRoles(ctxName, ns)
-	a.win.Update(func() {
-		if rbacContextName(m.contextName) != ctxName {
+	a.post(func() {
+		if rbacContextName(m.contextName.Peek()) != ctxName {
 			return // the user switched context meanwhile
 		}
 		if err == nil && len(nsList) > 0 {
-			m.nsOptions = nsList
+			m.nsOptions.Set(nsList)
 		} else {
-			m.nsOptions = []string{"default"}
+			m.nsOptions.Set([]string{"default"})
 		}
 		if roles != nil {
 			opts := make([]string, 0, len(roles.Roles)+len(roles.ClusterRoles))
@@ -178,80 +215,88 @@ func (a *App) loadRbacMeta() {
 			for _, r := range roles.ClusterRoles {
 				opts = append(opts, r+clusterRoleMark)
 			}
-			m.existingOptions = opts
+			m.existingOptions.Set(opts)
 		} else {
-			m.existingOptions = nil
+			m.existingOptions.Set([]string{})
 		}
 	})
 }
 
-// rbacModal renders the whole RBAC dialog.
-func (a *App) rbacModal(c *ui.Context) {
-	ui.Modal(c, &a.showRbac, func() {
-		m := &a.rbac
-		t := c.Theme()
-		if m.result != nil {
-			a.rbacResultView(c)
-			return
-		}
-		ui.Column(c).Width(720).Height(560).Gap(10).Children(func() {
-			ui.Text(c, "用户授权（RBAC）").Bold().FontSize(15)
-
-			// Cluster + namespace pickers.
-			ui.Row(c).Gap(8).AlignItems(ui.Center).Wrap().Children(func() {
-				ui.Text(c, "集群（context）：").Shrink(0)
-				ui.Select(c, &m.contextName, a.rbacContextOptions()).Width(240)
-				if cur := a.current(); cur != nil && cur.Name == m.contextName {
-					ui.Badge(c, "当前")
-				}
-				if ui.Button(c, "测试连接").Disabled(m.contextName == "" || m.testing).Clicked() {
-					go a.testRbacConnection()
-				}
-				if m.testing {
-					ui.Spinner(c)
-				}
-				if m.serverVersion != "" {
-					ui.Badge(c, m.serverVersion)
-				}
-			})
-			ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
-				ui.Text(c, "命名空间：").Shrink(0)
-				ui.Combobox(c, &m.namespace, m.nsOptions).Width(240).Placeholder("命名空间（可手动输入）")
-				ui.Spacer(c)
-			})
-			if m.contextName == "" {
-				ui.Text(c, "请先选择集群").TextColor(t.Warning)
+// rbacModal mounts the RBAC dialog.
+func (a *App) rbacModal() {
+	ui.DialogFor(a.rbac, func(m *rbacModal, panel ui.Element) {
+		panel.Style(s.Width(720))
+		c := ui.Current()
+		t := ui.Untrack(func() *ui.Theme { return c.Theme() })
+		// Certificates cannot be non-expiring: switching to them moves
+		// the expiry off the choice they do not offer.
+		ui.Watch(m.credential.Get, func(cred, _ string) {
+			if cred == rbac.CredentialCertificate && m.expiry.Peek() == expiryNever {
+				m.expiry.Set("1 年")
 			}
-
-			ui.Tabs(c, &m.tab, "创建用户", "已有用户")
-			if m.tab == 0 {
-				a.rbacCreateForm(c)
-			} else {
-				a.rbacUsersPanel(c)
-			}
-
-			ui.Row(c).Gap(8).Justify(ui.End).Children(func() {
-				if ui.Button(c, "取消").Clicked() {
-					a.showRbac = false
-				}
-				if ui.PrimaryButton(c, "创建并生成 kubeconfig").Disabled(m.busy || m.contextName == "").Clicked() {
-					m.tried = true
-					if a.rbacValidate() == "" {
-						go a.runRbacCreate()
-					}
-				}
-			})
+		})
+		ui.Show(func() bool { return m.result.Get() != nil }, func() {
+			a.rbacResultView(m)
+		}, func() {
+			a.rbacForm(m, t)
 		})
 	})
 }
 
-// rbacContextOptions lists the context names for the picker.
-func (a *App) rbacContextOptions() []string {
-	opts := make([]string, 0, len(a.contexts))
-	for _, c := range a.contexts {
-		opts = append(opts, c.Name)
-	}
-	return opts
+// rbacForm draws the dialog's pickers, the active tab and its buttons.
+func (a *App) rbacForm(m *rbacModal, t *ui.Theme) {
+	ui.Column().Style(s.Width(s.Fill), s.Gap(10)).Children(func() {
+		ui.Text("用户授权（RBAC）").Style(s.FontWeight(s.Bold), s.FontSize(15))
+
+		// Cluster + namespace pickers.
+		ui.Row().Style(s.Gap(8), s.Align(s.Center), s.Wrap(true)).Children(func() {
+			ui.Text("集群（context）：").Style(s.NoShrink(true))
+			ui.Select(m.contextName, func() []string {
+				opts := make([]string, 0, len(a.contexts.Get()))
+				for _, c := range a.contexts.Get() {
+					opts = append(opts, c.Name)
+				}
+				return opts
+			}).Style(s.Width(240))
+			ui.Show(func() bool { return a.isCurrent(m.contextName.Get()) }, func() {
+				ui.Badge("当前")
+			})
+			ui.Button("测试连接").Disabled(func() bool { return m.contextName.Get() == "" || m.testing.Get() }).OnClick(func() {
+				go a.testRbacConnection(m)
+			})
+			ui.Show(m.testing, func() { ui.Spinner() })
+			ui.Show(func() bool { return m.serverVersion.Get() != "" }, func() {
+				ui.Badge(m.serverVersion)
+			})
+		})
+		ui.Row().Style(s.Gap(8), s.Align(s.Center)).Children(func() {
+			ui.Text("命名空间：").Style(s.NoShrink(true))
+			ui.Combobox(m.namespace, m.nsOptions).Placeholder("命名空间（可手动输入）").Style(s.Width(240))
+			ui.Spacer()
+		})
+		ui.Show(func() bool { return m.contextName.Get() == "" }, func() {
+			ui.Text("请先选择集群").Style(s.TextColor(s.Palette.Warning))
+		})
+
+		ui.Tabs(m.tab, "创建用户", "已有用户")
+		ui.Show(func() bool { return m.tab.Get() == 0 }, func() {
+			a.rbacCreateForm(m)
+		}, func() {
+			a.rbacUsersPanel(m, t)
+		})
+
+		ui.Row().Style(s.Gap(8), s.Justify(s.End)).Children(func() {
+			ui.Button("取消").OnClick(func() { a.rbac.Set(nil) })
+			ui.PrimaryButton("创建并生成 kubeconfig").
+				Disabled(func() bool { return m.busy.Get() || m.contextName.Get() == "" }).
+				OnClick(func() {
+					m.tried.Set(true)
+					if a.rbacValidate(m) == "" {
+						go a.runRbacCreate(m)
+					}
+				})
+		})
+	})
 }
 
 // rbacContextName normalizes the picker value (defensive; the picker now
@@ -261,55 +306,53 @@ func rbacContextName(v string) string {
 }
 
 // testRbacConnection pings the chosen context and shows the server version.
-func (a *App) testRbacConnection() {
-	m := &a.rbac
-	ctxName := rbacContextName(m.contextName)
-	a.win.Update(func() { m.testing = true })
+func (a *App) testRbacConnection(m *rbacModal) {
+	ctxName := rbacContextName(m.contextName.Peek())
+	a.post(func() { m.testing.Set(true) })
 	version, err := a.svc.RbacTestConnection(ctxName)
-	a.win.Update(func() {
-		m.testing = false
+	a.post(func() {
+		m.testing.Set(false)
 		if err != nil {
-			m.serverVersion = ""
+			m.serverVersion.Set("")
 			a.toastError(errText(err))
 			return
 		}
-		m.serverVersion = version
+		m.serverVersion.Set(version)
 		a.toastSuccess("连接成功："+version, "")
 	})
 }
 
 // rbacValidate reports the first blocking validation error of the create
-// form, mirroring the antd rules.
-func (a *App) rbacValidate() string {
-	m := &a.rbac
-	name := strings.TrimSpace(m.username)
+// form, mirroring the antd rules. It reads the form's signals, so in a
+// memo or binding it follows them.
+func (a *App) rbacValidate(m *rbacModal) string {
+	name := strings.TrimSpace(m.username.Get())
 	if name == "" {
 		return "请输入用户名"
 	}
-	if m.credential == rbac.CredentialServiceAccount && (!saNamePattern.MatchString(name) || len(name) > 63) {
+	if cred := m.credential.Get(); cred == rbac.CredentialServiceAccount && (!saNamePattern.MatchString(name) || len(name) > 63) {
 		return "仅允许小写字母、数字与中划线，以字母或数字开头和结尾（最长 63）"
-	}
-	if m.credential == rbac.CredentialCertificate && (m.caCertPEM == "" || m.caKeyPEM == "") {
+	} else if cred == rbac.CredentialCertificate && (m.caCertPEM.Get() == "" || m.caKeyPEM.Get() == "") {
 		return "客户端证书方式需要提供集群 CA 证书与 CA 私钥"
 	}
-	if m.scope == rbac.ScopeNamespace && strings.TrimSpace(m.namespace) == "" {
+	if m.scope.Get() == rbac.ScopeNamespace && strings.TrimSpace(m.namespace.Get()) == "" {
 		return "请输入命名空间"
 	}
-	switch m.roleMode {
+	switch m.roleMode() {
 	case rbac.RoleModeBuiltin:
-		if m.builtin == "" {
+		if m.builtin.Get() == "" {
 			return "请选择内置角色"
 		}
 	case rbac.RoleModeExisting:
-		if m.existing == "" {
+		if m.existing.Get() == "" {
 			return "请选择已有角色"
 		}
 	case rbac.RoleModeCustom:
-		if !roleNamePattern.MatchString(strings.TrimSpace(m.customName)) {
+		if !roleNamePattern.MatchString(strings.TrimSpace(m.customName.Get())) {
 			return "仅允许小写字母、数字、中划线与点，以字母或数字开头和结尾"
 		}
-		for i, r := range m.rules {
-			if r.apiGroup == "" || r.resource == "" || r.verb == "" {
+		for i, r := range m.rules.Get() {
+			if r.apiGroup.Get() == "" || r.resource.Get() == "" || r.verb.Get() == "" {
 				return fmt.Sprintf("第 %d 条规则不完整", i+1)
 			}
 		}
@@ -318,150 +361,170 @@ func (a *App) rbacValidate() string {
 }
 
 // rbacCreateForm draws the create-user form with cascading selects.
-func (a *App) rbacCreateForm(c *ui.Context) {
-	m := &a.rbac
-	t := c.Theme()
+func (a *App) rbacCreateForm(m *rbacModal) {
+	isCert := func() bool { return m.credential.Get() == rbac.CredentialCertificate }
+	credErr := ui.NewMemo(func() string { return fieldErr(m.tried.Get(), m.credential.Get() == "") })
+	nameErr := ui.NewMemo(func() string {
+		if !m.tried.Get() {
+			return ""
+		}
+		name := strings.TrimSpace(m.username.Get())
+		switch {
+		case name == "":
+			return "请输入用户名"
+		case m.credential.Get() == rbac.CredentialServiceAccount && (!saNamePattern.MatchString(name) || len(name) > 63):
+			return "仅允许小写字母、数字与中划线，以字母或数字开头和结尾（最长 63）"
+		}
+		return ""
+	})
+	formErr := ui.NewMemo(func() string {
+		if msg := a.rbacValidate(m); m.tried.Get() && nameErr.Peek() == "" {
+			return msg
+		}
+		return ""
+	})
 
-	ui.Scroll(c).Grow(1).Children(func() {
-		ui.Column(c).Fill().Gap(12).Children(func() {
-			// 凭证方式（证书不支持永不过期，切换时回落到 1 年）
-			ui.Field(c, "凭证方式", func() {
-				ui.RadioGroup(c, func() {
-					ui.Row(c).Gap(12).Wrap().Children(func() {
-						ui.Radio(c, &m.credential, rbac.CredentialServiceAccount, "ServiceAccount 令牌")
-						ui.Radio(c, &m.credential, rbac.CredentialCertificate, "客户端证书")
+	ui.ScrollView().Style(s.Grow(1), s.Height(280)).Children(func() {
+		ui.Column().Style(s.Width(s.Fill), s.Gap(12)).Children(func() {
+			// 凭证方式
+			ui.Field("凭证方式", func() {
+				ui.RadioGroup(func() {
+					ui.Row().Style(s.Gap(12), s.Wrap(true)).Children(func() {
+						ui.Radio(m.credential, rbac.CredentialServiceAccount, "ServiceAccount 令牌")
+						ui.Radio(m.credential, rbac.CredentialCertificate, "客户端证书")
 					})
 				})
-			}).Error(fieldErr(m.tried, m.credential == ""))
-			if m.credential == rbac.CredentialCertificate && m.expiry == "永不过期（长期 Secret 令牌）" {
-				m.expiry = "1 年"
-			}
+			}).Error(credErr)
 
 			// 用户名
-			name := strings.TrimSpace(m.username)
-			nameErr := ""
-			if m.tried {
-				if name == "" {
-					nameErr = "请输入用户名"
-				} else if m.credential == rbac.CredentialServiceAccount && (!saNamePattern.MatchString(name) || len(name) > 63) {
-					nameErr = "仅允许小写字母、数字与中划线，以字母或数字开头和结尾（最长 63）"
+			ui.Field("用户名", func() {
+				ui.TextInput(m.username).Placeholder(func() string {
+					if m.credential.Get() == rbac.CredentialServiceAccount {
+						return "如 dev-user"
+					}
+					return "如 bob@example.com"
+				})
+			}).Error(nameErr).Description(func() string {
+				if isCert() {
+					return "证书 CN"
 				}
-			}
-			placeholder := "如 bob@example.com"
-			if m.credential == rbac.CredentialServiceAccount {
-				placeholder = "如 dev-user"
-			}
-			ui.Field(c, func() string {
-				if m.credential == rbac.CredentialServiceAccount {
-					return "用户名（ServiceAccount 名称）"
-				}
-				return "用户名（证书 CN）"
-			}(), func() {
-				ui.TextInput(c, &m.username).Placeholder(placeholder)
-			}).Error(nameErr)
+				return "ServiceAccount 名称"
+			})
 
 			// 证书方式：CA 文件
-			if m.credential == rbac.CredentialCertificate {
-				caErr := fieldErr(m.tried, m.caCertPEM == "" || m.caKeyPEM == "")
-				ui.Field(c, "集群 CA 证书与私钥（仅在本机内存中使用）", func() {
-					ui.Row(c).Gap(8).Wrap().Children(func() {
-						label := "选择 CA 证书"
-						if m.caCertPath != "" {
-							label = "CA 证书：" + m.caCertPath
-						}
-						if ui.Button(c, label).Clicked() {
-							go a.pickCAFile(true)
-						}
-						label = "选择 CA 私钥"
-						if m.caKeyPath != "" {
-							label = "CA 私钥：" + m.caKeyPath
-						}
-						if ui.Button(c, label).Clicked() {
-							go a.pickCAFile(false)
-						}
-					})
-				}).Error(caErr).Description("用于签发用户证书；证书有效期不会超过 CA 自身有效期")
-			}
-
-			// 有效期
-			expiryList := expiryOptions
-			if m.credential == rbac.CredentialCertificate {
-				expiryList = expiryOptionsCert
-			}
-			ui.Field(c, "凭证有效期", func() {
-				ui.Select(c, &m.expiry, expiryList).Width(240)
-			})
-			if m.expiry == "自定义（天）…" {
-				ui.Field(c, "自定义有效期（天）", func() {
-					ui.NumberInput(c, &m.customDays, 1, 36500, 1).Width(160)
-				}).Description("证书方式最少 1 年（不支持永不过期）")
-			}
-
-			// 授权范围 + 角色来源
-			ui.Field(c, "授权范围", func() {
-				ui.RadioGroup(c, func() {
-					ui.Column(c).Gap(6).Children(func() {
-						ui.Radio(c, &m.scope, rbac.ScopeNamespace, "命名空间内（RoleBinding）")
-						ui.Radio(c, &m.scope, rbac.ScopeCluster, "集群级 · 所有命名空间（ClusterRoleBinding）")
-					})
-				})
-			})
-			ui.Field(c, "角色来源", func() {
-				ui.Segmented(c, &m.roleModeIdx, "内置角色", "已有角色", "自定义角色")
-			})
-			m.roleMode = []string{rbac.RoleModeBuiltin, rbac.RoleModeExisting, rbac.RoleModeCustom}[m.roleModeIdx]
-
-			switch m.roleMode {
-			case rbac.RoleModeBuiltin:
-				ui.Field(c, "内置角色", func() {
-					ui.Select(c, &m.builtin, builtinRoles).Width(420)
-				})
-			case rbac.RoleModeExisting:
-				opts := m.existingOptions
-				placeholder := "搜索或选择角色"
-				if opts == nil {
-					placeholder = "正在加载角色列表…"
-					opts = []string{}
-				}
-				ui.Field(c, "已有角色（命名空间与集群角色均可绑定）", func() {
-					in := ui.Combobox(c, &m.existing, opts).Width(420).Placeholder(placeholder)
-					_ = in
-				}).Error(fieldErr(m.tried, m.existing == ""))
-			case rbac.RoleModeCustom:
-				ui.Field(c, "自定义角色名称", func() {
-					ui.TextInput(c, &m.customName).Width(280).Placeholder("如 pod-reader")
-				}).Error(fieldErr(m.tried, !roleNamePattern.MatchString(strings.TrimSpace(m.customName))))
-				ui.Field(c, "权限规则", func() {
-					ui.Column(c).Gap(8).Children(func() {
-						for i := range m.rules {
-							r := &m.rules[i]
-							idx := i
-							ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
-								ui.Select(c, &r.apiGroup, apiGroupOptions).Width(220)
-								ui.Select(c, &r.resource, resourceOptions).Width(180)
-								ui.Select(c, &r.verb, verbOptions).Width(160)
-								if len(m.rules) > 1 {
-									// OnClick runs after the build pass, so
-									// removing from the slice is safe here.
-									ui.Button(c, "✕").Label("删除规则").OnClick(func() {
-										m.rules = append(m.rules[:idx], m.rules[idx+1:]...)
-									})
-								}
-							})
-						}
-						ui.Button(c, "＋ 添加规则").OnClick(func() {
-							m.rules = append(m.rules, rbacRuleDraft{apiGroup: apiGroupOptions[0]})
+			ui.Show(isCert, func() {
+				ui.Field("集群 CA 证书与私钥（仅在本机内存中使用）", func() {
+					ui.Row().Style(s.Gap(8), s.Wrap(true)).Children(func() {
+						ui.Button(func() string {
+							if p := m.caCertPath.Get(); p != "" {
+								return "CA 证书：" + p
+							}
+							return "选择 CA 证书"
+						}).OnClick(func() {
+							go a.pickCAFile(m, true)
+						})
+						ui.Button(func() string {
+							if p := m.caKeyPath.Get(); p != "" {
+								return "CA 私钥：" + p
+							}
+							return "选择 CA 私钥"
+						}).OnClick(func() {
+							go a.pickCAFile(m, false)
 						})
 					})
-				}).Description("逐条添加规则；「core」即核心 API 组，* 表示全部")
-			}
+				}).Error(ui.NewMemo(func() string {
+					return fieldErr(m.tried.Get(), m.caCertPEM.Get() == "" || m.caKeyPEM.Get() == "")
+				})).Description("用于签发用户证书；证书有效期不会超过 CA 自身有效期")
+			})
 
-			if m.scope == rbac.ScopeNamespace && strings.TrimSpace(m.namespace) == "" && m.tried {
-				ui.Text(c, "请输入命名空间").TextColor(t.Danger)
-			}
-			if msg := a.rbacValidate(); m.tried && msg != "" && nameErr == "" {
-				ui.Text(c, msg).TextColor(t.Danger)
-			}
+			// 有效期
+			ui.Field("凭证有效期", func() {
+				ui.Select(m.expiry, func() []string {
+					if isCert() {
+						return expiryOptionsCert
+					}
+					return expiryOptions
+				}).Style(s.Width(240))
+			})
+			ui.Show(func() bool { return m.expiry.Get() == expiryCustom }, func() {
+				ui.Field("自定义有效期（天）", func() {
+					ui.NumberInput(m.customDays, 1, 36500, 1).Style(s.Width(160))
+				}).Description("证书方式最少 1 年（不支持永不过期）")
+			})
+
+			// 授权范围 + 角色来源
+			ui.Field("授权范围", func() {
+				ui.RadioGroup(func() {
+					ui.Column().Style(s.Gap(6)).Children(func() {
+						ui.Radio(m.scope, rbac.ScopeNamespace, "命名空间内（RoleBinding）")
+						ui.Radio(m.scope, rbac.ScopeCluster, "集群级 · 所有命名空间（ClusterRoleBinding）")
+					})
+				})
+			})
+			ui.Field("角色来源", func() {
+				ui.Segmented(m.roleModeIdx, "内置角色", "已有角色", "自定义角色")
+			})
+			ui.DynamicOn(m.roleModeIdx.Get, func(idx int) {
+				switch roleModes[idx] {
+				case rbac.RoleModeBuiltin:
+					ui.Field("内置角色", func() {
+						ui.Select(m.builtin, builtinRoles).Style(s.Width(420))
+					})
+				case rbac.RoleModeExisting:
+					ui.Field("已有角色（命名空间与集群角色均可绑定）", func() {
+						ui.Combobox(m.existing, func() []string {
+							opts := m.existingOptions.Peek()
+							if opts == nil {
+								return []string{}
+							}
+							return opts
+						}).Placeholder(func() string {
+							if m.existingOptions.Get() == nil {
+								return "正在加载角色列表…"
+							}
+							return "搜索或选择角色"
+						}).Style(s.Width(420))
+					}).Error(ui.NewMemo(func() string { return fieldErr(m.tried.Get(), m.existing.Get() == "") }))
+				case rbac.RoleModeCustom:
+					ui.Field("自定义角色名称", func() {
+						ui.TextInput(m.customName).Placeholder("如 pod-reader").Style(s.Width(280))
+					}).Error(ui.NewMemo(func() string {
+						return fieldErr(m.tried.Get(), !roleNamePattern.MatchString(strings.TrimSpace(m.customName.Get())))
+					}))
+					ui.Field("权限规则", func() {
+						ui.Column().Style(s.Gap(8)).Children(func() {
+							ui.For(m.rules, func(r *rbacRuleDraft) *rbacRuleDraft { return r }, func(r *rbacRuleDraft) {
+								ui.Row().Style(s.Gap(6), s.Align(s.Center)).Children(func() {
+									ui.Select(r.apiGroup, apiGroupOptions).Style(s.Width(220))
+									ui.Select(r.resource, resourceOptions).Style(s.Width(180))
+									ui.Select(r.verb, verbOptions).Style(s.Width(160))
+									ui.Show(func() bool { return len(m.rules.Get()) > 1 }, func() {
+										ui.Button("✕").Label("删除规则").OnClick(func() {
+											m.rules.Update(func(rs []*rbacRuleDraft) []*rbacRuleDraft {
+												return slices.DeleteFunc(slices.Clone(rs), func(x *rbacRuleDraft) bool { return x == r })
+											})
+										})
+									})
+								})
+							})
+							ui.Button("＋ 添加规则").OnClick(func() {
+								m.rules.Update(func(rs []*rbacRuleDraft) []*rbacRuleDraft {
+									return append(slices.Clone(rs), newRule(apiGroupOptions[0], "", ""))
+								})
+							})
+						})
+					}).Description("逐条添加规则；「core」即核心 API 组，* 表示全部")
+				}
+			})
+
+			ui.Show(func() bool {
+				return m.scope.Get() == rbac.ScopeNamespace && strings.TrimSpace(m.namespace.Get()) == "" && m.tried.Get()
+			}, func() {
+				ui.Text("请输入命名空间").Style(s.TextColor(s.Palette.Danger))
+			})
+			ui.Show(func() bool { return formErr.Get() != "" }, func() {
+				ui.Text(formErr).Style(s.TextColor(s.Palette.Danger))
+			})
 		})
 	})
 }
@@ -475,10 +538,10 @@ func fieldErr(tried bool, bad bool) string {
 }
 
 // pickCAFile reads the CA certificate or key file into the draft.
-func (a *App) pickCAFile(cert bool) {
+func (a *App) pickCAFile(m *rbacModal, cert bool) {
 	paths, err := mygo.Dialog.Open(mygo.OpenDialogOptions{
 		Parent: a.win,
-		Title: map[bool]string{true: "选择 CA 证书", false: "选择 CA 私钥"}[cert],
+		Title:  map[bool]string{true: "选择 CA 证书", false: "选择 CA 私钥"}[cert],
 		Filters: []mygo.FileFilter{
 			{Name: "PEM", Extensions: []string{"pem", "crt", "cer", "key", "txt"}},
 		},
@@ -487,64 +550,66 @@ func (a *App) pickCAFile(cert bool) {
 		return
 	}
 	data, err := os.ReadFile(paths[0])
-	a.win.Update(func() {
+	a.post(func() {
 		if err != nil {
 			a.toastError("读取文件失败：" + errText(err))
 			return
 		}
 		if cert {
-			a.rbac.caCertPath, a.rbac.caCertPEM = baseName(paths[0]), string(data)
+			m.caCertPath.Set(baseName(paths[0]))
+			m.caCertPEM.Set(string(data))
 		} else {
-			a.rbac.caKeyPath, a.rbac.caKeyPEM = baseName(paths[0]), string(data)
+			m.caKeyPath.Set(baseName(paths[0]))
+			m.caKeyPEM.Set(string(data))
 		}
 	})
 }
 
 // runRbacCreate provisions the user and stores the result view.
-func (a *App) runRbacCreate() {
-	m := &a.rbac
+func (a *App) runRbacCreate(m *rbacModal) {
 	params := rbac.CreateParams{
-		ContextName:    rbacContextName(m.contextName),
-		Namespace:      strings.TrimSpace(m.namespace),
-		Username:       strings.TrimSpace(m.username),
-		CredentialType: m.credential,
-		Scope:          m.scope,
-		RoleMode:       m.roleMode,
+		ContextName:    rbacContextName(m.contextName.Peek()),
+		Namespace:      strings.TrimSpace(m.namespace.Peek()),
+		Username:       strings.TrimSpace(m.username.Peek()),
+		CredentialType: m.credential.Peek(),
+		Scope:          m.scope.Peek(),
+		RoleMode:       m.roleMode(),
 		Groups:         []string{},
-		CACertPEM:      m.caCertPEM,
-		CAKeyPEM:       m.caKeyPEM,
+		CACertPEM:      m.caCertPEM.Peek(),
+		CAKeyPEM:       m.caKeyPEM.Peek(),
 	}
-	switch m.roleMode {
+	switch params.RoleMode {
 	case rbac.RoleModeBuiltin:
-		if idx := indexOf(builtinRoles, m.builtin); idx >= 0 && idx < len(builtinRoleNames) {
+		builtin := m.builtin.Peek()
+		if idx := indexOf(builtinRoles, builtin); idx >= 0 && idx < len(builtinRoleNames) {
 			params.RoleName = builtinRoleNames[idx]
 		} else {
-			params.RoleName = roleLabelRe.ReplaceAllString(m.builtin, "")
+			params.RoleName = roleLabelRe.ReplaceAllString(builtin, "")
 		}
 	case rbac.RoleModeExisting:
-		params.RoleName = strings.TrimSuffix(m.existing, clusterRoleMark)
+		params.RoleName = strings.TrimSuffix(m.existing.Peek(), clusterRoleMark)
 	case rbac.RoleModeCustom:
-		params.RoleName = strings.TrimSpace(m.customName)
-		for _, r := range m.rules {
+		params.RoleName = strings.TrimSpace(m.customName.Peek())
+		for _, r := range m.rules.Peek() {
 			params.CustomRules = append(params.CustomRules, rbac.PolicyRule{
-				ApiGroups: []string{apiGroupValue(r.apiGroup)},
-				Resources: []string{resourceValue(r.resource)},
-				Verbs:     []string{verbValue(r.verb)},
+				ApiGroups: []string{apiGroupValue(r.apiGroup.Peek())},
+				Resources: []string{resourceValue(r.resource.Peek())},
+				Verbs:     []string{verbValue(r.verb.Peek())},
 			})
 		}
 	}
-	params.ExpirySeconds = expirySeconds(m.credential, m.expiry, int64(m.customDays))
+	params.ExpirySeconds = expirySeconds(params.CredentialType, m.expiry.Peek(), int64(m.customDays.Peek()))
 
-	a.win.Update(func() { m.busy = true })
+	a.post(func() { m.busy.Set(true) })
 	res, err := a.svc.RbacCreateUser(params)
-	a.win.Update(func() {
-		m.busy = false
+	a.post(func() {
+		m.busy.Set(false)
 		if err != nil {
 			a.toastError("创建失败：" + errText(err))
 			return
 		}
-		m.result = res
 		m.resultEd = newYamlViewer(res.Kubeconfig)
+		m.result.Set(res)
 	})
 }
 
@@ -603,73 +668,66 @@ func expirySeconds(credential, label string, customDays int64) int64 {
 }
 
 // rbacResultView shows the created user summary with save/import actions.
-func (a *App) rbacResultView(c *ui.Context) {
-	m := &a.rbac
-	r := m.result
-	t := c.Theme()
-	ui.Column(c).Width(720).Gap(12).Children(func() {
-		ui.Text(c, "用户已创建并完成授权").Bold().FontSize(15).TextColor(t.Success)
-		ui.Column(c).Gap(2).Children(func() {
+func (a *App) rbacResultView(m *rbacModal) {
+	r := m.result.Peek()
+
+	ui.Column().Style(s.Width(s.Fill), s.Gap(12)).Children(func() {
+		ui.Text("用户已创建并完成授权").Style(s.FontWeight(s.Bold), s.FontSize(15), s.TextColor(s.Palette.Success))
+		ui.Column().Style(s.Gap(2)).Children(func() {
 			for _, line := range r.Created {
-				ui.Text(c, "· "+line).TextColor(t.TextMuted)
+				ui.Text("· " + line).Style(s.TextColor(s.Palette.TextMuted))
 			}
 		})
 		expiry := r.ExpiresAt
 		if expiry != "" {
-			expiry = strings.Replace(strings.TrimSpace(expiry), "T", " ", 1)
-			if len(expiry) > 16 {
-				expiry = expiry[:16]
-			}
+			expiry = shortTime(expiry)
 		} else {
 			expiry = "永不过期"
 		}
-		ui.Textf(c, "凭证有效期：%s", expiry)
-		ui.Textf(c, "新 context 名称：%s", r.ContextName)
-		ui.Text(c, "kubeconfig 内容（可在下方保存或导入）：").TextColor(t.TextMuted)
-		editor.View(c, m.resultEd).Height(220).FillWidth()
-		ui.Row(c).Gap(8).Justify(ui.End).Children(func() {
-			if ui.Button(c, "复制 kubeconfig").Disabled(m.busy).Clicked() {
+		ui.Textf("凭证有效期：%s", expiry)
+		ui.Textf("新 context 名称：%s", r.ContextName)
+		ui.Text("kubeconfig 内容（可在下方保存或导入）：").Style(s.TextColor(s.Palette.TextMuted))
+		editor.View(m.resultEd).Style(s.Width(s.Fill), s.Height(220))
+		ui.Row().Style(s.Gap(8), s.Justify(s.End)).Children(func() {
+			ui.Button("复制 kubeconfig").Disabled(m.busy).OnClick(func() {
 				mygo.Clipboard.WriteText(r.Kubeconfig)
-				a.queueToast(ui.Toast{Title: "已复制到剪贴板", Type: "success"})
-			}
-			if ui.Button(c, "保存为文件").Disabled(m.busy).Clicked() {
-				go a.saveRbacResult()
-			}
-			if ui.PrimaryButton(c, "导入到当前配置").Disabled(m.busy).Clicked() {
-				go a.importRbacResult()
-			}
-			if ui.Button(c, "继续创建").Clicked() {
-				def := rbacContextName(m.contextName)
-				a.rbac.reset(def)
-				go a.loadRbacMeta()
-			}
-			if ui.Button(c, "完成").Clicked() {
-				a.showRbac = false
-			}
+				a.toast(ui.Toast{Title: "已复制到剪贴板", Type: "success"})
+			})
+			ui.Button("保存为文件").Disabled(m.busy).OnClick(func() {
+				go a.saveRbacResult(m)
+			})
+			ui.PrimaryButton("导入到当前配置").Disabled(m.busy).OnClick(func() {
+				go a.importRbacResult(m)
+			})
+			ui.Button("继续创建").OnClick(func() {
+				a.openRbacWith(rbacContextName(m.contextName.Peek()))
+			})
+			ui.Button("完成").OnClick(func() {
+				a.rbac.Set(nil)
+			})
 		})
 	})
 }
 
 // saveRbacResult writes the generated kubeconfig through the save dialog.
-func (a *App) saveRbacResult() {
-	m := &a.rbac
-	path, err := a.svc.SaveKubeconfigFile(m.result.Kubeconfig, m.result.ContextName+"-kubeconfig.yaml")
+func (a *App) saveRbacResult(m *rbacModal) {
+	r := m.result.Peek()
+	path, err := a.svc.SaveKubeconfigFile(r.Kubeconfig, r.ContextName+"-kubeconfig.yaml")
 	if err != nil {
-		a.win.Update(func() { a.toastError(errText(err)) })
+		a.post(func() { a.toastError(errText(err)) })
 		return
 	}
 	if path == "" {
-		a.win.Update(func() { a.queueToast(ui.Toast{Title: "已取消保存", Type: "info"}) })
+		a.post(func() { a.toast(ui.Toast{Title: "已取消保存", Type: "info"}) })
 		return
 	}
-	a.win.Update(func() { a.toastSuccess("已保存到 "+path, "") })
+	a.post(func() { a.toastSuccess("已保存到 "+path, "") })
 }
 
 // importRbacResult merges the generated kubeconfig into the managed file.
-func (a *App) importRbacResult() {
-	m := &a.rbac
-	res, err := a.svc.Import(m.result.Kubeconfig, kube.ConflictRename)
-	a.win.Update(func() {
+func (a *App) importRbacResult(m *rbacModal) {
+	res, err := a.svc.Import(m.result.Peek().Kubeconfig, kube.ConflictRename)
+	a.post(func() {
 		if err != nil {
 			a.toastError("导入失败：" + errText(err))
 			return
@@ -686,84 +744,90 @@ func (a *App) importRbacResult() {
 	}
 }
 
-// rbacUsersPanel lists the namespace's users with their bound roles.
-func (a *App) rbacUsersPanel(c *ui.Context) {
-	m := &a.rbac
-	t := c.Theme()
+// usersKey is the context/namespace combination the users list is for.
+func (m *rbacModal) usersKey() string {
+	return rbacContextName(m.contextName.Get()) + "/" + m.namespace.Get()
+}
 
-	// Load once per context/namespace combination.
-	key := rbacContextName(m.contextName) + "/" + m.namespace
-	if !m.usersLoaded || m.usersKey != key {
-		m.usersKey = key
-		m.usersLoaded = true
-		m.usersLoading = true
-		go a.loadRbacUsers(rbacContextName(m.contextName), m.namespace)
-	}
-
-	if m.usersLoading {
-		ui.Column(c).Fill().Center().Padding(32).Children(func() { ui.Spinner(c) })
-		return
-	}
-	if len(m.users) == 0 {
-		ui.Text(c, "该命名空间下暂无用户").TextColor(t.TextMuted)
-		return
-	}
-	ui.Scroll(c).Grow(1).Children(func() {
-		ui.Column(c).Fill().Gap(6).Children(func() {
-			for _, u := range m.users {
-				u := u
-				ui.Column(c).Padding(8, 12).Gap(4).Background(t.Surface).Radius(t.Radius).Children(func() {
-					ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
-						ui.Text(c, u.Name).Bold().Grow(1)
-						if u.Kind == rbac.KindServiceAccount {
-							ui.Badge(c, "ServiceAccount")
-						} else {
-							ui.Badge(c, "证书用户").Tooltip("由客户端证书等外部凭证认证的用户")
-						}
-						if u.CreationTime != "" {
-							ui.Text(c, shortTime(u.CreationTime)).FontSize(12).TextColor(t.TextMuted)
-						}
-						if !(u.Kind == rbac.KindServiceAccount && u.Name == "default") {
-							deleting := m.deleting == u.Kind+"/"+u.Name
-							if ui.Button(c, "删除").Disabled(deleting).Clicked() {
-								go a.confirmDeleteUser(u)
-							}
-						}
-					})
-					if len(u.Roles) == 0 {
-						ui.Text(c, "未绑定角色").FontSize(12).TextColor(t.TextMuted)
-					} else {
-						ui.Row(c).Gap(4).Wrap().Children(func() {
-							for _, r := range u.Roles {
-								badge := ui.Badge(c, r.Role)
-								badge.Tooltip(r.Kind + " · " + map[string]string{"cluster": "集群级", "namespace": "命名空间内"}[r.Scope] + " · 绑定名 " + r.Binding)
+// rbacUsersPanel lists the namespace's users with their bound roles,
+// loading them once per context/namespace combination.
+func (a *App) rbacUsersPanel(m *rbacModal, t *ui.Theme) {
+	ui.Watch(m.usersKey, func(key, _ string) {
+		if m.usersLoaded && m.loadedKey == key {
+			return
+		}
+		a.loadRbacUsers(m, key)
+	})
+	ui.Show(m.usersLoading, func() {
+		ui.Column().Style(s.Width(s.Fill), s.Height(280), s.Align(s.Center), s.Justify(s.Center), s.Padding(32)).Children(func() { ui.Spinner() })
+	}, func() {
+		ui.Show(func() bool { return len(m.users.Get()) == 0 }, func() {
+			ui.Text("该命名空间下暂无用户").Style(s.TextColor(s.Palette.TextMuted))
+		}, func() {
+			ui.ScrollView().Style(s.Grow(1), s.Height(280)).Children(func() {
+				ui.Column().Style(s.Width(s.Fill), s.Gap(6)).Children(func() {
+					ui.For(m.users, func(u rbac.UserSummary) string { return u.Kind + "/" + u.Name }, func(u rbac.UserSummary) {
+						key := u.Kind + "/" + u.Name
+						ui.Column().Style(s.Padding(8, 12), s.Gap(4), s.Background(s.Palette.Surface), s.Radius(t.Radius)).Children(func() {
+							ui.Row().Style(s.Gap(8), s.Align(s.Center)).Children(func() {
+								ui.Text(u.Name).Style(s.FontWeight(s.Bold), s.Grow(1))
+								if u.Kind == rbac.KindServiceAccount {
+									ui.Badge("ServiceAccount")
+								} else {
+									ui.Badge("证书用户").Tooltip("由客户端证书等外部凭证认证的用户")
+								}
+								if u.CreationTime != "" {
+									ui.Text(shortTime(u.CreationTime)).Style(s.FontSize(12), s.TextColor(s.Palette.TextMuted))
+								}
+								if !(u.Kind == rbac.KindServiceAccount && u.Name == "default") {
+									ui.Button("删除").Disabled(func() bool { return m.deleting.Get() == key }).OnClick(func() {
+										go a.confirmDeleteUser(m, u)
+									})
+								}
+							})
+							if len(u.Roles) == 0 {
+								ui.Text("未绑定角色").Style(s.FontSize(12), s.TextColor(s.Palette.TextMuted))
+							} else {
+								ui.Row().Style(s.Gap(4), s.Wrap(true)).Children(func() {
+									for _, role := range u.Roles {
+										ui.Badge(role.Role).Tooltip(role.Kind + " · " + map[string]string{"cluster": "集群级", "namespace": "命名空间内"}[role.Scope] + " · 绑定名 " + role.Binding)
+									}
+								})
 							}
 						})
-					}
+					})
 				})
-			}
+			})
 		})
 	})
 }
 
 // loadRbacUsers fetches the user list for the users tab.
-func (a *App) loadRbacUsers(ctxName, ns string) {
-	users, err := a.svc.RbacListUsers(ctxName, ns)
-	a.win.Update(func() {
-		m := &a.rbac
-		m.usersLoading = false
-		if err != nil {
-			m.users = nil
-			a.toastError(errText(err))
-			return
-		}
-		m.users = users
-		sort.SliceStable(m.users, func(i, j int) bool { return m.users[i].Name < m.users[j].Name })
-	})
+func (a *App) loadRbacUsers(m *rbacModal, key string) {
+	m.loadedKey = key
+	m.usersLoaded = true
+	m.usersLoading.Set(true)
+	ctxName, ns, _ := strings.Cut(key, "/")
+	go func() {
+		users, err := a.svc.RbacListUsers(ctxName, ns)
+		a.post(func() {
+			if m.loadedKey != key {
+				return // the user switched context or namespace meanwhile
+			}
+			m.usersLoading.Set(false)
+			if err != nil {
+				m.users.Set(nil)
+				a.toastError(errText(err))
+				return
+			}
+			sort.SliceStable(users, func(i, j int) bool { return users[i].Name < users[j].Name })
+			m.users.Set(users)
+		})
+	}()
 }
 
 // confirmDeleteUser asks before removing the user and its bindings.
-func (a *App) confirmDeleteUser(u rbac.UserSummary) {
+func (a *App) confirmDeleteUser(m *rbacModal, u rbac.UserSummary) {
 	title, detail := fmt.Sprintf("删除 %s 及其授权？", u.Name), "将同时删除该 ServiceAccount、其令牌 Secret 与全部角色绑定"
 	if u.Kind != rbac.KindServiceAccount {
 		title, detail = fmt.Sprintf("解除 %s 的全部授权？", u.Name), "证书本身无法吊销，仅删除其全部角色绑定以撤销权限"
@@ -780,21 +844,19 @@ func (a *App) confirmDeleteUser(u rbac.UserSummary) {
 	if err != nil || res.Button != 1 {
 		return
 	}
-	m := &a.rbac
-	a.win.Update(func() { m.deleting = u.Kind + "/" + u.Name })
-	ctxName := rbacContextName(m.contextName)
-	derr := a.svc.RbacDeleteUser(ctxName, m.namespace, u.Name, u.Kind)
-	a.win.Update(func() {
-		m.deleting = ""
+	ctxName, ns, key := rbacContextName(m.contextName.Peek()), m.namespace.Peek(), u.Kind+"/"+u.Name
+	a.post(func() { m.deleting.Set(key) })
+	derr := a.svc.RbacDeleteUser(ctxName, ns, u.Name, u.Kind)
+	a.post(func() {
+		m.deleting.Set("")
 		if derr != nil {
 			a.toastError("删除失败：" + errText(derr))
 			return
 		}
 		a.toastSuccess("已删除用户 "+u.Name+" 及其授权绑定", "")
+		// Load the list again to show the user gone.
+		a.loadRbacUsers(m, m.loadedKey)
 	})
-	if derr == nil {
-		a.win.Update(func() { m.usersLoaded = false })
-	}
 }
 
 // shortTime trims an RFC3339 stamp to "2006-01-02 15:04".
