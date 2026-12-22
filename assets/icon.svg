@@ -1,0 +1,46 @@
+<!-- 应用图标源文件：Kubernetes 舵轮（kube）+ 配置列表卡片（管理 / 切换 context）。
+     渲染：rsvg-convert -w 1024 -h 1024 assets/icon.svg -o resources/icon.png -->
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
+  <defs>
+    <!-- 底色：Kubernetes 蓝的深浅渐变 -->
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#4A8DF8"/>
+      <stop offset="1" stop-color="#1B47B8"/>
+    </linearGradient>
+    <!-- 舵轮上的高光，让它不像一条平涂的线 -->
+    <linearGradient id="wheel" gradientUnits="userSpaceOnUse" x1="0" y1="100" x2="0" y2="660">
+      <stop offset="0" stop-color="#FFFFFF"/>
+      <stop offset="1" stop-color="#D6E4FF"/>
+    </linearGradient>
+    <filter id="cardShadow" x="-30%" y="-30%" width="160%" height="170%">
+      <feDropShadow dx="0" dy="18" stdDeviation="26" flood-color="#0B2A6E" flood-opacity="0.38"/>
+    </filter>
+    <linearGradient id="card" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#FFFFFF"/>
+      <stop offset="1" stop-color="#EEF3FC"/>
+    </linearGradient>
+  </defs>
+
+  <!-- macOS 风格的圆角底板 -->
+  <rect width="1024" height="1024" rx="228" fill="url(#bg)"/>
+
+  <!-- 七边形舵轮：外圈 + 中心圆 + 七根辐条 -->
+  <g fill="none" stroke="url(#wheel)" stroke-width="46" stroke-linejoin="round" stroke-linecap="round" opacity="0.92">
+    <polygon points="430,130 641,232 693,460 547,643 313,643 167,460 219,232"/>
+    <circle cx="430" cy="400" r="74"/>
+    <path d="M430 296V130 M511 335 641 232 M531 423 693 460 M475 494 547 643 M385 494 313 643 M329 423 167 460 M349 335 219 232"/>
+  </g>
+
+  <!-- 配置列表卡片：第一行是当前 context，其余未选中 -->
+  <g filter="url(#cardShadow)">
+    <rect x="470" y="510" width="390" height="330" rx="60" fill="url(#card)"/>
+  </g>
+  <!-- 当前行 -->
+  <circle cx="546" cy="594" r="18" fill="#326CE5"/>
+  <rect x="590" y="576" width="206" height="36" rx="18" fill="#326CE5"/>
+  <!-- 其余行 -->
+  <circle cx="546" cy="676" r="15" fill="none" stroke="#AEBBD2" stroke-width="8"/>
+  <rect x="590" y="658" width="206" height="36" rx="18" fill="#CDD7E8"/>
+  <circle cx="546" cy="758" r="15" fill="none" stroke="#AEBBD2" stroke-width="8"/>
+  <rect x="590" y="740" width="206" height="36" rx="18" fill="#CDD7E8"/>
+</svg>

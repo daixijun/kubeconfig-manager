@@ -1,0 +1,10 @@
+<!-- 托盘图标源文件（macOS 模板图像：纯黑 + 透明，系统按菜单栏深浅自动着色）。
+     渲染：rsvg-convert -w 64 -h 64 assets/trayicon.svg -o resources/trayicon.png
+     线条比应用图标粗，22pt 大小下才看得清。 -->
+<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="0 0 64 64">
+  <g fill="none" stroke="#000000" stroke-width="5" stroke-linejoin="round" stroke-linecap="round">
+    <polygon points="32,6 51,14 55,34 43,50 21,50 9,34 13,14"/>
+    <circle cx="32" cy="31" r="7"/>
+    <path d="M32 18V6 M41.7 22.3 51 14 M44.9 32.7 55 34 M38.5 42.2 43 50 M25.5 42.2 21 50 M19.1 32.7 9 34 M22.3 22.3 13 14"/>
+  </g>
+</svg>
