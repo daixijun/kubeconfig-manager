@@ -65,4 +65,5 @@ internal/kube  ·  internal/rbac（核心逻辑 + 单元测试）
 - Kubeconfig 录入的语义：context 名称不变，粘贴内容中「同名 > 唯一 > current-context」的 context 胜出，其 cluster / user 条目**整体**替换；条目名被其他 context 共享且内容不同时另存 `-N` 名（不波及共享者），被编辑 context 独占的旧条目在无人引用后删除。表单编辑则是就地修改共享条目——两种模式语义不同，改动时勿混用
 - RBAC 请求统一 60 秒超时（`services.RBACTimeout`）；证书凭证不支持永不过期，UI 层兜底 1 年
 - 应用每 5 秒轮询配置文件（`tray.go` `watchFile()`），外部修改（如 `kubectl config use-context`）自动反映到托盘与界面
+- 在线更新用 MyGo 自带的 `plugins/updater`（`main.go` 里 `mygo.Use`，窗口语言固定 `zh-Hans`，`OfferRelaunch` 让安装后询问重启）：应用菜单与托盘菜单的「检查更新…」都是 `updater.MenuItem()`，Release Notes 来自 `CHANGELOG.md` 的 `## <version>` 章节并由插件做 Markdown 渲染，不要自己再写更新 UI。版本号在 `mygo.json` 的 `version`，必须与发布 tag（`v<version>`）和 `CHANGELOG.md` 章节一致（`config_test.go` 守护）；签名公钥在 `updates.publicKey`，私钥只在 CI 的 `MYGO_UPDATER_PRIVATE_KEY` secret 里，**绝不能进仓库**。`go tool mygo dev` 与 `go test` 跑的是开发构建，`mygo.Updater.Enabled()` 为 false，点「检查更新…」只会提示无法更新
 - 关键依赖：MyGo v1.0.0-beta.14、client-go v0.37.0、Go ≥ 1.27

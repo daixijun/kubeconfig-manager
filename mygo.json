@@ -1,5 +1,10 @@
 {
   "name": "Kubeconfig Manager",
   "identifier": "com.daixijun.kubeconfig-manager",
-  "out": "build/bin"
+  "out": "build/bin",
+  "version": "0.3.0",
+  "updates": {
+    "publicKey": "pXrEZafrDLKELRGUDJeEQvr/1IHrigQkri6Y+32ivjg=",
+    "github": "daixijun/kubeconfig-manager"
+  }
 }

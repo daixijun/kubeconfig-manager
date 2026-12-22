@@ -6,9 +6,10 @@ import (
 	"sync"
 	"time"
 
-	"github.com/egoist/mygo"
-	appui "github.com/daixijun/kubeconfig-manager/internal/ui"
 	"github.com/daixijun/kubeconfig-manager/internal/kube"
+	appui "github.com/daixijun/kubeconfig-manager/internal/ui"
+	"github.com/egoist/mygo"
+	"github.com/egoist/mygo/plugins/updater"
 )
 
 //go:embed resources/trayicon.png
@@ -118,6 +119,9 @@ func (t *trayController) rebuild() {
 		&mygo.MenuItem{Label: "刷新列表", Click: func(*mygo.MenuItem, *mygo.Window) {
 			go t.rebuild()
 		}},
+		mygo.Separator(),
+		// 托盘也放一个入口：主窗口关着时同样能手动检查更新。
+		updater.MenuItem(),
 		mygo.Separator(),
 		&mygo.MenuItem{Role: mygo.RoleQuit},
 	)

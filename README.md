@@ -15,6 +15,7 @@
 - **系统托盘**：菜单栏常驻图标，下拉菜单以 radio 单选直接切换当前 context，并提供打开主窗口 / 刷新列表 / 退出入口
 - **主题**：分层样式风格——浅色为浅灰底 + 白色面板、深色为多层灰 + 细边框，凭证类型徽章着色（token 蓝 / basic 紫 / client-cert 青 / exec 橙）；顶栏可切换浅色 / 深色 / 跟随系统（默认），实时跟随系统外观与强调色变化
 - **安全**：导入、删除、重命名、编辑等结构变更写入前自动备份到 `~/.kube/kube-backup/`（保留最近 20 份）；切换 current-context 只改一行，不产生备份
+- **在线更新**：启动后及每天在后台检查 GitHub Releases（签名校验，支持增量更新），有新版本时弹出更新窗口展示 Release Notes（Markdown 渲染），安装完成后可一键重启应用；应用菜单与托盘菜单的「检查更新…」可随时手动检查。v0.3.0 及以后安装的版本才具备此能力
 
 管理的文件路径与 kubectl 一致：优先使用 `$KUBECONFIG` 的第一个路径，否则使用 `~/.kube/config`。窗口顶栏会显示实际管理的文件路径（点击复制）。
 
@@ -32,13 +33,20 @@
 
 ```bash
 go tool mygo dev        # 开发运行（改动自动重建重启）
-go tool mygo build      # 构建 .app 与 DMG 到 build/bin/
+go tool mygo build      # 构建 .app 与 DMG 到 build/bin/；带 MYGO_UPDATER_PRIVATE_KEY 时同时生成签名更新产物
 go tool mygo vet        # 检查 UI 代码误用（信号读写位置等）
 go test ./internal/...  # 单元测试（kube / rbac / ui 离屏渲染冒烟）
 ```
 
 > MyGo 锁定 `v1.0.0-beta.14`（`go.mod` 精确版本；MyGo 1.0 目前为预发布版）。它是纯 Go 无 cgo 框架，界面由 GPU 直接绘制
 > （macOS 上为 Metal），不使用系统 WebView，无 HTML/JS 前端。
+
+### 发布新版本
+
+1. 在 `mygo.json` 中把 `version` 改为新版本号，并在 `CHANGELOG.md` 中添加同名的 `## <版本号>` 章节——它就是应用内展示的 Release Notes（`go test` 与 Release 工作流都会校验两者一致）
+2. 推送形如 `v<版本号>` 的 tag，Release 工作流会构建 `.app` / DMG，并用 `MYGO_UPDATER_PRIVATE_KEY` 密钥签出更新归档、增量更新与 `update-<平台>.json` 清单一并上传到该 Release
+
+更新密钥由 `go tool mygo keygen` 生成：公钥写在 `mygo.json` 的 `updates.publicKey`，私钥只保存在 GitHub 仓库的 `MYGO_UPDATER_PRIVATE_KEY` secret（以及你自己的密码管理器）中。已安装的应用只接受这把私钥签名的更新，**私钥丢失后已安装的应用将无法再在线更新**，请务必妥善备份。发布时不要把 Release 标为预发布，应用读取的是仓库的「最新发布版」。
 
 ## 项目结构
 

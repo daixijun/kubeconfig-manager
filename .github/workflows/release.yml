@@ -25,8 +25,28 @@ jobs:
       - name: Download dependencies
         run: go mod download
 
-      - name: Build .app + DMG
-        run: go tool mygo build
+      # 标签必须与 mygo.json 的 version 一致：已安装的应用按清单里的版本号
+      # 判断是否有更新，Release Notes 也取自 CHANGELOG.md 的同名章节。
+      - name: Check the tag matches the app version
+        run: |
+          version=$(sed -n 's/.*"version": *"\([^"]*\)".*/\1/p' mygo.json)
+          [ "v${version}" = "${GITHUB_REF_NAME}" ] || { echo "tag ${GITHUB_REF_NAME} != v${version} (mygo.json)"; exit 1; }
+
+      - name: Check the changelog has the version
+        run: |
+          version=${GITHUB_REF_NAME#v}
+          grep -qE "^## \[?${version//./\\.}\]?( |$)" CHANGELOG.md || { echo "CHANGELOG.md lacks a '## ${version}' section"; exit 1; }
+
+      # 没有私钥时 mygo build 照样出 .app 和 DMG，只是不生成更新清单；
+      # 那样的发布版本无法被已安装的应用更新到，所以这里直接失败。
+      - name: Build .app + DMG + signed update files
+        env:
+          MYGO_UPDATER_PRIVATE_KEY: ${{ secrets.MYGO_UPDATER_PRIVATE_KEY }}
+          # 增量更新要下载已发布版本的归档；带上令牌以免触发匿名限流。
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          [ -n "${MYGO_UPDATER_PRIVATE_KEY}" ] || { echo "MYGO_UPDATER_PRIVATE_KEY secret is not set"; exit 1; }
+          go tool mygo build
 
       - name: Find artifacts
         id: artifacts
@@ -34,12 +54,17 @@ jobs:
           dmg=$(find build/bin -name '*.dmg' | head -1)
           app=$(find build/bin -name '*.app' -type d | head -1)
           [ -n "$dmg" ] && [ -n "$app" ] || { echo "artifacts not found"; ls -R build/bin; exit 1; }
+          # 在线更新产物：各平台清单、完整归档与增量更新，应用按平台读取。
+          update_files=$(find build/bin -type f \( -name 'update-*.json' -o -name '*.tar.gz' -o -name '*.delta' \) | tr '\n' ' ')
+          manifest=$(find build/bin -type f -name 'update-*.json' | head -1)
+          [ -n "${manifest}" ] || { echo "update manifest not found"; ls -R build/bin; exit 1; }
           app_dir=$(dirname "$app")
           app_name=$(basename "$app")
           app_zip="$PWD/${app_name%.app}.app.zip"
           (cd "$app_dir" && zip -r -y "$app_zip" "$app_name")
           echo "dmg=$dmg" >> "$GITHUB_OUTPUT"
           echo "app_zip=$app_zip" >> "$GITHUB_OUTPUT"
+          echo "update_files=$update_files" >> "$GITHUB_OUTPUT"
 
       - name: Create release and upload artifacts
         env:
@@ -49,4 +74,5 @@ jobs:
             --title "${GITHUB_REF_NAME}" \
             --generate-notes \
             "${{ steps.artifacts.outputs.dmg }}" \
-            "${{ steps.artifacts.outputs.app_zip }}"
+            "${{ steps.artifacts.outputs.app_zip }}" \
+            "${{ steps.artifacts.outputs.update_files }}"
