@@ -576,3 +576,354 @@ func TestUpdateContextCertificateAuthority(t *testing.T) {
 		t.Fatalf("detail after clear = %+v", detail)
 	}
 }
+
+// sampleB names its context, cluster and user differently from sampleA.
+const sampleB = `
+apiVersion: v1
+kind: Config
+clusters:
+- cluster:
+    server: https://5.6.7.8:6443
+  name: cluster-b
+contexts:
+- context:
+    cluster: cluster-b
+    user: user-b
+    namespace: ns-b
+  name: ctx-b
+current-context: ctx-b
+preferences: {}
+users:
+- name: user-b
+  user:
+    token: token-b
+`
+
+// sampleExecA replaces sampleA's token + CA cluster with an exec credential
+// and an insecure cluster, none of which the edit form can express whole.
+const sampleExecA = `
+apiVersion: v1
+kind: Config
+clusters:
+- cluster:
+    server: https://1.2.3.4:6443
+    insecure-skip-tls-verify: true
+  name: cluster-a
+contexts:
+- context:
+    cluster: cluster-a
+    user: user-a
+  name: ctx-a
+users:
+- name: user-a
+  user:
+    exec:
+      apiVersion: client.authentication.k8s.io/v1
+      command: aws
+      args:
+      - eks
+      - get-token
+`
+
+// sampleSharedUserChange keeps sampleShared's cluster-a as it is and only
+// changes user-a's token.
+const sampleSharedUserChange = `
+apiVersion: v1
+kind: Config
+clusters:
+- cluster:
+    server: https://1.2.3.4:6443
+  name: cluster-a
+contexts:
+- context:
+    cluster: cluster-a
+    user: user-a
+  name: ctx-a
+users:
+- name: user-a
+  user:
+    token: token-changed
+`
+
+// sampleMulti holds two contexts, its current-context being the second.
+const sampleMulti = `
+apiVersion: v1
+kind: Config
+clusters:
+- cluster:
+    server: https://b.example.com:6443
+  name: cluster-b
+- cluster:
+    server: https://c.example.com:6443
+  name: cluster-c
+contexts:
+- context:
+    cluster: cluster-b
+    user: user-b
+  name: ctx-b
+- context:
+    cluster: cluster-c
+    user: user-c
+  name: ctx-c
+current-context: ctx-c
+users:
+- name: user-b
+  user:
+    token: token-b
+- name: user-c
+  user:
+    token: token-c
+`
+
+// sampleInsecureWithCA combines insecure-skip-tls-verify with a CA.
+const sampleInsecureWithCA = `
+apiVersion: v1
+kind: Config
+clusters:
+- cluster:
+    server: https://1.2.3.4:6443
+    insecure-skip-tls-verify: true
+    certificate-authority-data: QUJD
+  name: cluster-a
+contexts:
+- context:
+    cluster: cluster-a
+    user: user-a
+  name: ctx-a
+users:
+- name: user-a
+  user:
+    token: token-a
+`
+
+func TestSummarizeKubeconfig(t *testing.T) {
+	// The context carrying the edited context's name wins over the rest.
+	s, err := SummarizeKubeconfig(sampleA, "ctx-a")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if s.Source != "ctx-a" || s.Picked != "name" || s.Cluster != "cluster-a" || s.AuthInfo != "user-a" ||
+		s.Server != "https://1.2.3.4:6443" || s.Namespace != "ns-a" || s.AuthType != "token" || s.Contexts != 1 {
+		t.Fatalf("summary = %+v", s)
+	}
+
+	// A single context of another name is the only candidate.
+	s, err = SummarizeKubeconfig(sampleB, "ctx-a")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if s.Source != "ctx-b" || s.Picked != "only" {
+		t.Fatalf("summary = %+v", s)
+	}
+
+	// Several contexts: the same-named one, else the current-context.
+	s, err = SummarizeKubeconfig(sampleMulti, "ctx-b")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if s.Source != "ctx-b" || s.Picked != "name" || s.Contexts != 2 {
+		t.Fatalf("summary = %+v", s)
+	}
+	s, err = SummarizeKubeconfig(sampleMulti, "ctx-a")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if s.Source != "ctx-c" || s.Picked != "current" || s.Server != "https://c.example.com:6443" {
+		t.Fatalf("summary = %+v", s)
+	}
+
+	s, err = SummarizeKubeconfig(sampleExecA, "ctx-a")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if s.AuthType != "exec" || s.ExecCommand != "aws eks get-token" {
+		t.Fatalf("summary = %+v", s)
+	}
+
+	// Rejections, each naming the reason.
+	noCurrent := strings.Replace(sampleMulti, "current-context: ctx-c", "", 1)
+	for _, tc := range []struct{ content, want string }{
+		{"", "没有 context"},
+		{"not: [valid: kubeconfig", "不是有效的 kubeconfig"},
+		{noCurrent, "2 个 context"},
+		{strings.Replace(sampleA, "    server: https://1.2.3.4:6443\n    certificate-authority-data: QUJD\n  name: cluster-a\n", "", 1), "cluster \"cluster-a\" 不在内容中"},
+		{strings.Replace(sampleA, "- name: user-a\n  user:\n    token: token-a\n", "", 1), "user \"user-a\" 不在内容中"},
+		{sampleInsecureWithCA, "不能同时"},
+	} {
+		if _, err := SummarizeKubeconfig(tc.content, "ctx-a"); err == nil || !strings.Contains(err.Error(), tc.want) {
+			t.Fatalf("content %q: got %v, want error containing %q", tc.content, err, tc.want)
+		}
+	}
+}
+
+func TestReplaceContextOverwritesOwnEntries(t *testing.T) {
+	m := newTestManager(t)
+	if _, err := m.Import(sampleA, ConflictRename); err != nil {
+		t.Fatal(err)
+	}
+	res, err := m.ReplaceContext("ctx-a", sampleExecA)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg, _ := m.Load()
+	ctx := cfg.Contexts["ctx-a"]
+	if ctx == nil || ctx.Cluster != "cluster-a" || ctx.AuthInfo != "user-a" || ctx.Namespace != "" {
+		t.Fatalf("context = %+v", ctx)
+	}
+	// The cluster is replaced whole: the CA sampleA carried is gone.
+	cluster := cfg.Clusters["cluster-a"]
+	if cluster.Server != "https://1.2.3.4:6443" || !cluster.InsecureSkipTLSVerify || len(cluster.CertificateAuthorityData) > 0 {
+		t.Fatalf("cluster = %+v", cluster)
+	}
+	// So is the user: the token makes way for the exec credential.
+	auth := cfg.AuthInfos["user-a"]
+	if auth.Token != "" || auth.Exec == nil || auth.Exec.Command != "aws" || len(auth.Exec.Args) != 2 {
+		t.Fatalf("auth = %+v", auth)
+	}
+	if authType(auth) != "exec" {
+		t.Fatalf("authType = %q", authType(auth))
+	}
+	if len(cfg.Clusters) != 1 || len(cfg.AuthInfos) != 1 {
+		t.Fatalf("entries leaked: %+v %+v", cfg.Clusters, cfg.AuthInfos)
+	}
+	if res.Source != "ctx-a" || res.Cluster != "cluster-a" || res.AuthInfo != "user-a" ||
+		res.RenamedCluster != "" || res.RenamedAuth != "" || res.RemovedClusters != nil || res.RemovedAuths != nil {
+		t.Fatalf("result = %+v", res)
+	}
+	if cfg.CurrentContext != "ctx-a" {
+		t.Fatalf("current-context = %q, want it kept", cfg.CurrentContext)
+	}
+	// The save backed the previous file up, as every structural change does.
+	backupDir := filepath.Join(filepath.Dir(m.Path), backupDirname)
+	if entries, err := os.ReadDir(backupDir); err != nil || len(entries) != 1 {
+		t.Fatalf("want 1 backup, got %d (err %v)", len(entries), err)
+	}
+}
+
+func TestReplaceContextTakesPastedNames(t *testing.T) {
+	m := newTestManager(t)
+	if _, err := m.Import(sampleA, ConflictRename); err != nil {
+		t.Fatal(err)
+	}
+	res, err := m.ReplaceContext("ctx-a", sampleB)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg, _ := m.Load()
+	// The context keeps its name and takes the pasted entries under theirs.
+	ctx := cfg.Contexts["ctx-a"]
+	if ctx == nil || ctx.Cluster != "cluster-b" || ctx.AuthInfo != "user-b" || ctx.Namespace != "ns-b" {
+		t.Fatalf("context = %+v", ctx)
+	}
+	if len(cfg.Contexts) != 1 || cfg.Contexts["ctx-b"] != nil {
+		t.Fatalf("contexts = %+v", cfg.Contexts)
+	}
+	// The entries only ctx-a used are gone; nothing references them now.
+	if cfg.Clusters["cluster-a"] != nil || cfg.AuthInfos["user-a"] != nil {
+		t.Fatalf("orphan entries kept: %+v %+v", cfg.Clusters, cfg.AuthInfos)
+	}
+	if cfg.Clusters["cluster-b"] == nil || cfg.AuthInfos["user-b"].Token != "token-b" {
+		t.Fatalf("pasted entries missing: %+v %+v", cfg.Clusters, cfg.AuthInfos)
+	}
+	if res.Cluster != "cluster-b" || res.AuthInfo != "user-b" ||
+		!reflect.DeepEqual(res.RemovedClusters, []string{"cluster-a"}) || !reflect.DeepEqual(res.RemovedAuths, []string{"user-a"}) {
+		t.Fatalf("result = %+v", res)
+	}
+}
+
+func TestReplaceContextKeepsSharedEntries(t *testing.T) {
+	m := newTestManager(t)
+	if _, err := m.Import(sampleShared, ConflictRename); err != nil {
+		t.Fatal(err)
+	}
+	// cluster-a is shared with ctx-b and the pasted one differs, so it is
+	// saved aside; user-a is ctx-a's alone and is overwritten in place.
+	res, err := m.ReplaceContext("ctx-a", sampleConflictA)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg, _ := m.Load()
+	if ctx := cfg.Contexts["ctx-a"]; ctx == nil || ctx.Cluster != "cluster-a-1" || ctx.AuthInfo != "user-a" {
+		t.Fatalf("ctx-a = %+v", ctx)
+	}
+	if ctx := cfg.Contexts["ctx-b"]; ctx == nil || ctx.Cluster != "cluster-a" {
+		t.Fatalf("ctx-b was repointed: %+v", ctx)
+	}
+	if c := cfg.Clusters["cluster-a"]; c == nil || c.Server != "https://1.2.3.4:6443" {
+		t.Fatalf("shared cluster was modified: %+v", c)
+	}
+	if c := cfg.Clusters["cluster-a-1"]; c == nil || c.Server != "https://9.9.9.9:6443" {
+		t.Fatalf("new cluster = %+v", c)
+	}
+	if a := cfg.AuthInfos["user-a"]; a == nil || a.Token != "token-changed" {
+		t.Fatalf("user-a = %+v", a)
+	}
+	if len(cfg.Clusters) != 2 || len(cfg.AuthInfos) != 2 {
+		t.Fatalf("entries = %+v %+v", cfg.Clusters, cfg.AuthInfos)
+	}
+	if res.RenamedCluster != "cluster-a" || res.RenamedAuth != "" || res.RemovedClusters != nil {
+		t.Fatalf("result = %+v", res)
+	}
+
+	// Saving again reuses that name rather than piling up cluster-a-2, -3…
+	res, err = m.ReplaceContext("ctx-a", strings.ReplaceAll(sampleConflictA, "9.9.9.9", "7.7.7.7"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg, _ = m.Load()
+	if ctx := cfg.Contexts["ctx-a"]; ctx == nil || ctx.Cluster != "cluster-a-1" {
+		t.Fatalf("ctx-a after second save = %+v", ctx)
+	}
+	if c := cfg.Clusters["cluster-a-1"]; c == nil || c.Server != "https://7.7.7.7:6443" || cfg.Clusters["cluster-a-2"] != nil {
+		t.Fatalf("clusters after second save = %+v", cfg.Clusters)
+	}
+	if res.Cluster != "cluster-a-1" {
+		t.Fatalf("result = %+v", res)
+	}
+
+	// A pasted cluster identical to the shared one is used as it is, on a
+	// fresh file: importing over the renamed entries above would itself
+	// rename them again.
+	m = newTestManager(t)
+	if _, err := m.Import(sampleShared, ConflictRename); err != nil {
+		t.Fatal(err)
+	}
+	res, err = m.ReplaceContext("ctx-a", sampleSharedUserChange)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg, _ = m.Load()
+	if ctx := cfg.Contexts["ctx-a"]; ctx == nil || ctx.Cluster != "cluster-a" || len(cfg.Clusters) != 1 {
+		t.Fatalf("identical shared cluster was duplicated: %+v %+v", ctx, cfg.Clusters)
+	}
+	if res.RenamedCluster != "" {
+		t.Fatalf("result = %+v", res)
+	}
+	if a := cfg.AuthInfos["user-a"]; a == nil || a.Token != "token-changed" {
+		t.Fatalf("user-a = %+v", a)
+	}
+}
+
+func TestReplaceContextRejects(t *testing.T) {
+	m := newTestManager(t)
+	if _, err := m.Import(sampleA, ConflictRename); err != nil {
+		t.Fatal(err)
+	}
+	before, _ := os.ReadFile(m.Path)
+	if _, err := m.ReplaceContext("nope", sampleB); err == nil || !strings.Contains(err.Error(), "不存在") {
+		t.Fatalf("missing context: got %v", err)
+	}
+	for _, content := range []string{"", "not: [valid: kubeconfig", sampleInsecureWithCA, strings.Replace(sampleMulti, "current-context: ctx-c", "", 1)} {
+		if _, err := m.ReplaceContext("ctx-a", content); err == nil {
+			t.Fatalf("content %q: expected an error", content)
+		}
+	}
+	// None of the rejected saves touched the file or made a backup.
+	after, _ := os.ReadFile(m.Path)
+	if string(after) != string(before) {
+		t.Fatal("a rejected save changed the file")
+	}
+	if entries, err := os.ReadDir(filepath.Join(filepath.Dir(m.Path), backupDirname)); err == nil && len(entries) > 0 {
+		t.Fatalf("a rejected save made a backup: %d entries", len(entries))
+	}
+}

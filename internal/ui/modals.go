@@ -4,10 +4,10 @@ import (
 	"os"
 	"strings"
 
+	"github.com/daixijun/kubeconfig-manager/internal/kube"
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/editor"
-	"github.com/daixijun/kubeconfig-manager/internal/kube"
 )
 
 // importState is the import modal's draft and result state.
@@ -34,6 +34,35 @@ func newYamlViewer(text string) *editor.State {
 	st := &editor.State{
 		Buffer:   editor.NewBuffer(text),
 		ReadOnly: true,
+	}
+	st.Buffer.SetLanguage(editor.LanguageFor("kubeconfig.yaml"))
+	return st
+}
+
+// The direct-entry editor's line metrics. At the default line height
+// (13pt × 1.5) mygo rounds each line to 20 DIPs on a 1x display but 19.5
+// on a 2x one, so a height that is a whole number of lines on the one
+// scale cuts through the last line on the other; a fixed line height keeps
+// the editor's height whole lines on every scale.
+const (
+	editorFontSize  = 13
+	editorLineDPs   = 20
+	editorLineCount = 13
+)
+
+// newYamlEditor builds an editable, YAML-highlighted editor state for
+// typing or pasting a kubeconfig (the edit modal's direct-entry tab). A
+// pasted text is the usual input, so brackets and quotes are not closed
+// on typing and no fold markers are shown; long lines (base64 CA data)
+// wrap, as the text is read whole rather than scrolled sideways.
+func newYamlEditor(placeholder string) *editor.State {
+	st := &editor.State{
+		Buffer:      editor.NewBuffer(""),
+		Placeholder: placeholder,
+		NoAutoClose: true,
+		NoFolding:   true,
+		SoftWrap:    true,
+		LineHeight:  float32(editorLineDPs) / editorFontSize,
 	}
 	st.Buffer.SetLanguage(editor.LanguageFor("kubeconfig.yaml"))
 	return st
@@ -250,14 +279,14 @@ func (a *App) renameModal(c *ui.Context) {
 			}
 			go a.runRename(name, trimmed)
 		}
-			ui.Column(c).Width(400).Gap(12).Children(func() {
-				ui.Text(c, "重命名 context").Bold().FontSize(15)
-				ui.Field(c, "新名称", func() {
-					if ui.TextInput(c, &a.renameNew).AutoFocus().Placeholder("输入新的 context 名称").Submitted() {
-						submit()
-					}
-				}).Error(invalid)
-				ui.Row(c).Gap(8).Justify(ui.End).Children(func() {
+		ui.Column(c).Width(400).Gap(12).Children(func() {
+			ui.Text(c, "重命名 context").Bold().FontSize(15)
+			ui.Field(c, "新名称", func() {
+				if ui.TextInput(c, &a.renameNew).AutoFocus().Placeholder("输入新的 context 名称").Submitted() {
+					submit()
+				}
+			}).Error(invalid)
+			ui.Row(c).Gap(8).Justify(ui.End).Children(func() {
 				if ui.Button(c, "取消").Clicked() {
 					a.renameOpen = false
 				}

@@ -623,6 +623,227 @@ func (m *Manager) UpdateContext(name string, fields UpdateFields) error {
 	return m.Save(cfg)
 }
 
+// KubeconfigSummary describes the context a pasted kubeconfig would feed
+// into the edited one, as the edit modal previews before saving.
+type KubeconfigSummary struct {
+	Contexts int    `json:"contexts"` // contexts in the pasted content
+	Source   string `json:"source"`   // the one that gets applied
+	// Picked tells why Source was chosen: "name" (the edited context's own
+	// name), "only" (the single context of the content) or "current" (the
+	// content's current-context).
+	Picked      string `json:"picked"`
+	Cluster     string `json:"cluster"`
+	AuthInfo    string `json:"authInfo"`
+	Server      string `json:"server"`
+	Namespace   string `json:"namespace"`
+	AuthType    string `json:"authType"`
+	ExecCommand string `json:"execCommand"`
+}
+
+// ReplaceResult reports what ReplaceContext wrote.
+type ReplaceResult struct {
+	Source string `json:"source"` // the pasted context that was applied
+	// Cluster and AuthInfo are the entry names the edited context references
+	// afterwards; the pasted names when nothing forced a rename.
+	Cluster  string `json:"cluster"`
+	AuthInfo string `json:"authInfo"`
+	// RenamedCluster / RenamedAuth hold the pasted entry name when it was
+	// taken by an entry other contexts share, so the new one got a "-N"
+	// name instead.
+	RenamedCluster string `json:"renamedCluster"`
+	RenamedAuth    string `json:"renamedAuth"`
+	// RemovedClusters / RemovedAuths list the entries the edited context
+	// alone used before and that were dropped once it stopped referencing
+	// them.
+	RemovedClusters []string `json:"removedClusters"`
+	RemovedAuths    []string `json:"removedAuths"`
+}
+
+// SummarizeKubeconfig parses a kubeconfig and reports which of its
+// contexts ReplaceContext would apply to the context named name, together
+// with that context's cluster and user. It fails the way ReplaceContext
+// would, so the UI can show the problem before the user saves.
+func SummarizeKubeconfig(content, name string) (*KubeconfigSummary, error) {
+	_, _, summary, err := resolveReplacement(content, name)
+	return summary, err
+}
+
+// ReplaceContext rewrites the context name from a pasted kubeconfig. The
+// context keeps its name and takes the pasted context's namespace and its
+// cluster and user entries whole, with every field they carry (exec and
+// auth-provider credentials, proxy and TLS settings included), which is
+// what the field-by-field edit form cannot express. Entries that other
+// contexts reference are never overwritten: a pasted name that a shared
+// entry holds with different content is saved under a "-1" style name
+// instead. Entries the edited context alone used are dropped once nothing
+// references them.
+func (m *Manager) ReplaceContext(name, content string) (*ReplaceResult, error) {
+	src, srcCtx, summary, err := resolveReplacement(content, name)
+	if err != nil {
+		return nil, err
+	}
+	cfg, err := m.Load()
+	if err != nil {
+		return nil, err
+	}
+	ctx := cfg.Contexts[name]
+	if ctx == nil {
+		return nil, fmt.Errorf("context %q 不存在", name)
+	}
+
+	// What the other contexts reference: the edited context's own
+	// references do not make an entry shared, as it is about to drop them.
+	oldCluster, oldAuth := ctx.Cluster, ctx.AuthInfo
+	clusterRefs, authRefs := entryRefs(cfg, name)
+	res := &ReplaceResult{Source: summary.Source}
+	res.Cluster = placeEntry(cfg.Clusters, clusterRefs, oldCluster, srcCtx.Cluster,
+		stripCluster(src.Clusters[srcCtx.Cluster]), sameCluster)
+	res.AuthInfo = placeEntry(cfg.AuthInfos, authRefs, oldAuth, srcCtx.AuthInfo,
+		stripAuth(src.AuthInfos[srcCtx.AuthInfo]), sameAuth)
+	if res.Cluster != srcCtx.Cluster {
+		res.RenamedCluster = srcCtx.Cluster
+	}
+	if res.AuthInfo != srcCtx.AuthInfo {
+		res.RenamedAuth = srcCtx.AuthInfo
+	}
+
+	merged := srcCtx.DeepCopy()
+	merged.LocationOfOrigin = ctx.LocationOfOrigin
+	merged.Cluster = res.Cluster
+	merged.AuthInfo = res.AuthInfo
+	cfg.Contexts[name] = merged
+
+	// The entries the context pointed at before are now orphans unless
+	// another context still uses them.
+	clusterRefs, authRefs = entryRefs(cfg, "")
+	if oldCluster != "" && oldCluster != res.Cluster && clusterRefs[oldCluster] == 0 {
+		delete(cfg.Clusters, oldCluster)
+		res.RemovedClusters = []string{oldCluster}
+	}
+	if oldAuth != "" && oldAuth != res.AuthInfo && authRefs[oldAuth] == 0 {
+		delete(cfg.AuthInfos, oldAuth)
+		res.RemovedAuths = []string{oldAuth}
+	}
+	if err := m.Save(cfg); err != nil {
+		return nil, err
+	}
+	return res, nil
+}
+
+// resolveReplacement parses content and picks the context that is to
+// replace the one named name: the one with that name when the content has
+// it, else its only context, else its current-context. It also checks
+// that the pick is complete, as its cluster and user entries must be part
+// of the content, and that client-go would load it.
+func resolveReplacement(content, name string) (*clientcmdapi.Config, *clientcmdapi.Context, *KubeconfigSummary, error) {
+	src, err := clientcmd.Load([]byte(content))
+	if err != nil {
+		return nil, nil, nil, fmt.Errorf("内容不是有效的 kubeconfig: %w", err)
+	}
+	if len(src.Contexts) == 0 {
+		return nil, nil, nil, fmt.Errorf("内容中没有 context")
+	}
+	pick, why := "", ""
+	if name != "" {
+		if _, ok := src.Contexts[name]; ok {
+			pick, why = name, "name"
+		}
+	}
+	if pick == "" && len(src.Contexts) == 1 {
+		for n := range src.Contexts {
+			pick, why = n, "only"
+		}
+	}
+	if pick == "" && src.CurrentContext != "" {
+		if _, ok := src.Contexts[src.CurrentContext]; ok {
+			pick, why = src.CurrentContext, "current"
+		}
+	}
+	if pick == "" && len(src.Contexts) == 1 {
+		for n := range src.Contexts {
+			pick, why = n, "only"
+		}
+	}
+	if pick == "" {
+		return nil, nil, nil, fmt.Errorf("内容包含 %d 个 context（%s），请只保留要录入的一个，或设置 current-context",
+			len(src.Contexts), strings.Join(sortedKeys(src.Contexts), "、"))
+	}
+	ctx := src.Contexts[pick]
+	cluster := src.Clusters[ctx.Cluster]
+	if ctx.Cluster == "" || cluster == nil {
+		return nil, nil, nil, fmt.Errorf("context %q 引用的 cluster %q 不在内容中，请粘贴完整的 kubeconfig", pick, ctx.Cluster)
+	}
+	auth := src.AuthInfos[ctx.AuthInfo]
+	if ctx.AuthInfo == "" || auth == nil {
+		return nil, nil, nil, fmt.Errorf("context %q 引用的 user %q 不在内容中，请粘贴完整的 kubeconfig", pick, ctx.AuthInfo)
+	}
+	// The same check UpdateContext makes: client-go refuses a cluster that
+	// combines insecure-skip-tls-verify with a CA.
+	if cluster.InsecureSkipTLSVerify &&
+		(len(cluster.CertificateAuthorityData) > 0 || cluster.CertificateAuthority != "") {
+		return nil, nil, nil, fmt.Errorf("CA 证书与 insecure-skip-tls-verify 不能同时启用")
+	}
+	summary := &KubeconfigSummary{
+		Contexts:  len(src.Contexts),
+		Source:    pick,
+		Picked:    why,
+		Cluster:   ctx.Cluster,
+		AuthInfo:  ctx.AuthInfo,
+		Server:    cluster.Server,
+		Namespace: ctx.Namespace,
+		AuthType:  authType(auth),
+	}
+	if auth.Exec != nil {
+		summary.ExecCommand = strings.Join(append([]string{auth.Exec.Command}, auth.Exec.Args...), " ")
+	}
+	return src, ctx, summary, nil
+}
+
+// entryRefs counts, per cluster and per user entry name, the contexts that
+// reference it, leaving out the context named exclude when it is not "".
+func entryRefs(cfg *clientcmdapi.Config, exclude string) (clusters, auths map[string]int) {
+	clusters, auths = make(map[string]int), make(map[string]int)
+	for name, ctx := range cfg.Contexts {
+		if name == exclude {
+			continue
+		}
+		clusters[ctx.Cluster]++
+		auths[ctx.AuthInfo]++
+	}
+	return clusters, auths
+}
+
+// placeEntry stores value, the pasted entry named want, in dst and returns
+// the name it was stored under: want, unless other contexts reference an
+// entry of that name whose content differs, when it is stored under the
+// first free "want-N" name. self is the name the edited context references
+// at the moment, which it is about to drop: an entry only it uses may be
+// taken over by name, which keeps a renamed entry from gaining a new "-N"
+// name on every save.
+func placeEntry[V any](dst map[string]V, refs map[string]int, self, want string, value V, same func(a, b V) bool) string {
+	target := want
+	if existing, ok := dst[want]; ok && refs[want] > 0 && !same(existing, value) {
+		taken := make(map[string]bool, len(dst))
+		for n := range dst {
+			taken[n] = true
+		}
+		if refs[self] == 0 {
+			delete(taken, self)
+		}
+		target = uniqueName(want, taken)
+	}
+	dst[target] = value
+	return target
+}
+
+func sameCluster(a, b *clientcmdapi.Cluster) bool {
+	return reflect.DeepEqual(stripCluster(a), stripCluster(b))
+}
+
+func sameAuth(a, b *clientcmdapi.AuthInfo) bool {
+	return reflect.DeepEqual(stripAuth(a), stripAuth(b))
+}
+
 // normalizeCertData accepts PEM text ("-----BEGIN …") or the base64 form used
 // inside kubeconfig files, and returns the PEM bytes to store in the inline
 // client-*-data fields. Empty input clears the credential. PEM content is

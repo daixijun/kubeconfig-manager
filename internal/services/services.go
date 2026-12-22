@@ -11,9 +11,9 @@ import (
 	"path/filepath"
 	"time"
 
-	"github.com/egoist/mygo"
 	"github.com/daixijun/kubeconfig-manager/internal/kube"
 	"github.com/daixijun/kubeconfig-manager/internal/rbac"
+	"github.com/egoist/mygo"
 )
 
 // RBACTimeout bounds every cluster round-trip triggered from the UI, including
@@ -71,6 +71,18 @@ func (s *Services) RenameContext(oldName, newName string) error {
 
 func (s *Services) UpdateContext(name string, fields kube.UpdateFields) error {
 	return kube.NewManager().UpdateContext(name, fields)
+}
+
+// SummarizeKubeconfig reports which context a pasted kubeconfig would feed
+// into the context name, for the edit modal's live preview. It fails the
+// way ReplaceContext would.
+func (s *Services) SummarizeKubeconfig(content, name string) (*kube.KubeconfigSummary, error) {
+	return kube.SummarizeKubeconfig(content, name)
+}
+
+// ReplaceContext rewrites the named context from a pasted kubeconfig.
+func (s *Services) ReplaceContext(name, content string) (*kube.ReplaceResult, error) {
+	return kube.NewManager().ReplaceContext(name, content)
 }
 
 // ExportContexts shows a native save-file dialog (directory and file name are

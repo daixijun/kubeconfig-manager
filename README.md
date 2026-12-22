@@ -7,7 +7,7 @@
 - **查看**：表格列出全部 context（名称 / API Server / 用户 / Namespace / 凭证类型），列宽随窗口自适应，当前 context 高亮；可查看配置文件原文（YAML 语法高亮、行号）
 - **添加 / 合并**：导入 kubeconfig 文件（系统文件对话框选择）或直接粘贴 YAML 内容，合并进当前配置；重名冲突支持 *自动重命名*（`ctx-a` → `ctx-a-1`）或 *覆盖同名*；内容完全相同的条目自动跳过
 - **切换**：一键设置 `current-context`（行操作菜单或系统托盘）
-- **修改**：编辑 API Server、Namespace、Token、用户名/密码、客户端证书/私钥与 CA 证书（支持 PEM 与 base64 粘贴，CA 与 insecure-skip-tls-verify 互斥）、跳过 TLS 校验；支持重命名 context
+- **修改**：编辑 API Server、Namespace、Token、用户名/密码、客户端证书/私钥与 CA 证书（支持 PEM 与 base64 粘贴，CA 与 insecure-skip-tls-verify 互斥）、跳过 TLS 校验；支持重命名 context。也可切换到 **Kubeconfig 录入**，直接粘贴一份完整的 kubeconfig（或先「载入当前配置」在其基础上修改）整体替换该 context 的 cluster / user 配置，exec、auth-provider 等表单无法表达的凭证同样生效；粘贴后实时解析校验并预览将录入的内容。context 名称保持不变；被其他 context 共享的条目不会被覆盖（重名且内容不同时另存为 `-1` 后缀条目），替换后不再被引用的旧条目自动清理
 - **删除**：删除 context，可选同时清理不再被引用的 cluster / user 条目
 - **导出**：将选中的 context（含完整凭证）导出为独立可用的 kubeconfig 文件；通过系统保存对话框自选目录与文件名（默认 `<context>-kubeconfig.yaml`），完成后可直接从通知打开所在文件夹
 - **复制**：行操作菜单一键把单个 context（含完整凭证）的 kubeconfig YAML 复制到剪贴板，免去落盘，可直接粘贴到终端或分享
@@ -42,10 +42,10 @@ go test ./internal/...  # 单元测试（kube / rbac / ui 离屏渲染冒烟）
 
 ## 项目结构
 
-- `internal/kube/` — 核心逻辑：加载/保存/备份、导入合并、删除清理、重命名、编辑、切换、导出（含单元测试）
+- `internal/kube/` — 核心逻辑：加载/保存/备份、导入合并、删除清理、重命名、编辑（逐字段更新与 kubeconfig 整体替换）、切换、导出（含单元测试）
 - `internal/rbac/` — 用户授权核心逻辑：集群连接（按 context 复用 kubectl 凭证）、ServiceAccount/证书用户创建、角色与绑定、令牌签发（长期 Secret / TokenRequest）、用户列表与级联删除、kubeconfig 生成（含单元测试）
 - `internal/services/` — 应用服务层，薄包装 `internal/kube` 与 `internal/rbac`；持有原生文件对话框（sheet 挂主窗口）与 Finder 定位
-- `internal/ui/` — MyGo Native UI 界面：App 状态 + 根视图、顶栏、工具栏、context 表格（弹性列宽 + 图标操作）、导入/编辑/重命名/原文/RBAC 弹窗、分层主题与 Lucide 图标按钮（含离屏渲染冒烟测试）
+- `internal/ui/` — MyGo Native UI 界面：App 状态 + 根视图、顶栏、工具栏、context 表格（弹性列宽 + 图标操作）、导入/编辑（表单编辑 + Kubeconfig 录入两个 tab）/重命名/原文/RBAC 弹窗、分层主题与 Lucide 图标按钮（含离屏渲染冒烟测试）
 - `tray.go` — 系统托盘：radio 菜单构建/切换、5 秒文件轮询，图标嵌入自 `resources/trayicon.png`
 - `main.go` — 应用生命周期：窗口创建、关闭驻托盘（OnClose → Hide）、Dock 重开（OnActivate）、退出流程
 - `mygo.json` — MyGo 应用配置（名称 / Bundle ID / 输出目录）

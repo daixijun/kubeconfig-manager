@@ -6,8 +6,8 @@ import (
 	"os"
 	"testing"
 
-	"github.com/egoist/mygo/ui"
 	"github.com/daixijun/kubeconfig-manager/internal/kube"
+	"github.com/egoist/mygo/ui"
 )
 
 // debugApp builds an App with representative fake data for rendering.
@@ -89,4 +89,52 @@ func savePNG(t *testing.T, img *image.RGBA, path string) {
 	if err := png.Encode(f, img); err != nil {
 		t.Fatal(err)
 	}
+}
+
+// TestRenderEditModalDebug renders the edit modal offscreen: its form tab,
+// or the direct-entry tab with KM_RENDER_EDIT_TAB=kubeconfig, where
+// KM_RENDER_EDIT_STATE=error shows a rejected text instead of an accepted
+// one. No services are attached, so the tab's parse is pre-settled.
+func TestRenderEditModalDebug(t *testing.T) {
+	out := os.Getenv("KM_RENDER_OUT_EDIT")
+	if out == "" {
+		t.Skip("set KM_RENDER_OUT_EDIT=<png path> to render the edit modal offscreen")
+	}
+
+	a := debugApp()
+	a.editOpen = true
+	a.edit = editState{
+		name:   "ack-verystar-prod",
+		server: "https://example.com:6443",
+		token:  "ghp_exampletokenvalue",
+		detail: &kube.ContextDetail{
+			Name: "ack-verystar-prod", Server: "https://example.com:6443", Namespace: "default",
+			AuthType: "token", Token: "ghp_exampletokenvalue",
+			CertificateAuthorityData: "-----BEGIN CERTIFICATE-----\nMIIBkTCB+wIJAKoXJY0qG2hP\n-----END CERTIFICATE-----\n",
+		},
+	}
+	if os.Getenv("KM_RENDER_EDIT_TAB") == "kubeconfig" {
+		a.edit.tab = editTabKubeconfig
+		a.edit.kubeEd = newYamlEditor("在此粘贴 kubeconfig 内容")
+		if os.Getenv("KM_RENDER_EDIT_STATE") == "error" {
+			a.edit.kubeEd.Buffer.Set("apiVersion: v1\nkind: Config\nclusters: []\n")
+			a.edit.kubeErr = "内容中没有 context"
+		} else {
+			a.edit.kubeEd.Buffer.Set(sampleKubeconfig)
+			a.edit.kubePreview = &kube.KubeconfigSummary{
+				Contexts: 3, Source: "ack-verystar-prod", Picked: "name", Cluster: "ack-verystar",
+				AuthInfo: "prod-admin", Server: "https://example.com:6443", Namespace: "default", AuthType: "token",
+			}
+		}
+		a.edit.kubeVer = a.edit.kubeEd.Buffer.Version()
+	}
+	view := a.View
+	if os.Getenv("KM_RENDER_MODE") == "dark" {
+		view = func(c *ui.Context) {
+			c.SetTheme(ui.DarkTheme())
+			a.View(c)
+		}
+	}
+	img := ui.Render(view, 1100, 720, 2)
+	savePNG(t, img, out)
 }
