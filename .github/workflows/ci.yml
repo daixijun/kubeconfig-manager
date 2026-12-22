@@ -5,6 +5,7 @@ on:
     branches: [master]
   pull_request:
     branches: [master]
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -12,7 +13,11 @@ permissions:
 jobs:
   build:
     name: Build & Test
-    runs-on: macos-latest
+    # macos-latest 是 arm64 runner，GitHub 上经常因容量不足排队到超时
+    # （job 根本没被领取）。Intel runner 的队列短得多；MyGo 无 cgo，
+    # 测试与交叉构建都不依赖 runner 的架构。
+    runs-on: macos-15-intel
+    timeout-minutes: 30
     steps:
       - name: Checkout
         uses: actions/checkout@v7

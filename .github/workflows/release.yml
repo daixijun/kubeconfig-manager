@@ -4,6 +4,8 @@ on:
   push:
     tags:
       - 'v*'
+  # 排队超时等平台原因失败时，选对应的 tag 手动重跑。
+  workflow_dispatch:
 
 permissions:
   contents: write
@@ -11,7 +13,10 @@ permissions:
 jobs:
   release:
     name: Build & Release
-    runs-on: macos-latest
+    # 同 ci.yml：避开排队经常超时的 arm64 runner。产物仍是 arm64：
+    # go tool mygo build 默认目标就是 darwin/arm64，与 runner 架构无关。
+    runs-on: macos-15-intel
+    timeout-minutes: 45
     steps:
       - name: Checkout
         uses: actions/checkout@v7
