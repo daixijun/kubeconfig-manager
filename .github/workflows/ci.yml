@@ -13,10 +13,10 @@ permissions:
 jobs:
   build:
     name: Build & Test
-    # macos-latest 是 arm64 runner，GitHub 上经常因容量不足排队到超时
-    # （job 根本没被领取）。Intel runner 的队列短得多；MyGo 无 cgo，
-    # 测试与交叉构建都不依赖 runner 的架构。
-    runs-on: macos-15-intel
+    # 编译、vet 和测试都不需要 macOS：MyGo 无 cgo，UI 测试是离屏渲染，
+    # 在无显示的 Linux 上同样通过。macOS runner 经常因容量不足排队到
+    # 超时（job 根本没被领取），所以这些检查放在 Ubuntu 上跑。
+    runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
       - name: Checkout

@@ -13,8 +13,9 @@ permissions:
 jobs:
   release:
     name: Build & Release
-    # 同 ci.yml：避开排队经常超时的 arm64 runner。产物仍是 arm64：
-    # go tool mygo build 默认目标就是 darwin/arm64，与 runner 架构无关。
+    # 发布必须留在 macOS：应用的签名（codesign）和 DMG（hdiutil）都需要
+    # 它，未签名的应用更新上去后打不开。这里用 Intel runner，是因为
+    # arm64 runner 经常排队到超时；目标架构由下面的 -platform 指定。
     runs-on: macos-15-intel
     timeout-minutes: 45
     steps:
@@ -51,7 +52,9 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           [ -n "${MYGO_UPDATER_PRIVATE_KEY}" ] || { echo "MYGO_UPDATER_PRIVATE_KEY secret is not set"; exit 1; }
-          go tool mygo build
+          # -platform 不能省：mygo build 默认编 runner 自己的平台，
+          # 在 Intel runner 上会得到 darwin/amd64 的产物和清单。
+          go tool mygo build -platform darwin/arm64
 
       - name: Find artifacts
         id: artifacts
