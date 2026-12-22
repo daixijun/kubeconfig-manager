@@ -4,20 +4,29 @@ on:
   push:
     tags:
       - 'v*'
-  # 排队超时等平台原因失败时，选对应的 tag 手动重跑。
+  # 手动触发是预演：完整地构建并校验产物，但不创建 Release、不上传。
+  # 改动发布流程后先这样演练一次，不必打 tag。
   workflow_dispatch:
 
 permissions:
   contents: write
 
+env:
+  # 签名工具固定版本，并在下面校验哈希；升级时两处一起改。
+  # 不要以 RCODESIGN_ 开头命名环境变量：rcodesign 把它们都当成自己的
+  # 配置项，会因未知键 "version" 报 configuration file error。
+  CODESIGN_TOOL_VERSION: 0.29.0
+
 jobs:
   release:
     name: Build & Release
-    # 发布必须留在 macOS：应用的签名（codesign）和 DMG（hdiutil）都需要
-    # 它，未签名的应用更新上去后打不开。这里用 Intel runner，是因为
-    # arm64 runner 经常排队到超时；目标架构由下面的 -platform 指定。
-    runs-on: macos-15-intel
+    # 发布在 Ubuntu 上做，因为 macOS runner 经常排队到超时（job 根本没
+    # 被领取）。MyGo 无 cgo，交叉编译不依赖 runner；.app 的签名交给
+    # scripts/sign-macos.sh（rcodesign）。代价是没有 DMG：磁盘映像需要
+    # macOS，改为发布 .app.zip。
+    runs-on: ubuntu-latest
     timeout-minutes: 45
+
     steps:
       - name: Checkout
         uses: actions/checkout@v7
@@ -31,56 +40,145 @@ jobs:
       - name: Download dependencies
         run: go mod download
 
-      # 标签必须与 mygo.json 的 version 一致：已安装的应用按清单里的版本号
-      # 判断是否有更新，Release Notes 也取自 CHANGELOG.md 的同名章节。
-      - name: Check the tag matches the app version
+      # 标签必须与 mygo.json 的 version 一致：已安装的应用按清单里的
+      # 版本号判断是否有更新，Release Notes 也取自 CHANGELOG.md 的同名
+      # 章节。
+      - name: Read the app version
+        id: app
         run: |
           version=$(sed -n 's/.*"version": *"\([^"]*\)".*/\1/p' mygo.json)
-          [ "v${version}" = "${GITHUB_REF_NAME}" ] || { echo "tag ${GITHUB_REF_NAME} != v${version} (mygo.json)"; exit 1; }
+          [ -n "$version" ] || { echo "mygo.json has no version"; exit 1; }
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+
+      - name: Check the tag matches the app version
+        if: github.event_name == 'push'
+        run: |
+          [ "v${{ steps.app.outputs.version }}" = "${GITHUB_REF_NAME}" ] || {
+            echo "tag ${GITHUB_REF_NAME} does not match v${{ steps.app.outputs.version }} in mygo.json"; exit 1
+          }
 
       - name: Check the changelog has the version
         run: |
-          version=${GITHUB_REF_NAME#v}
-          grep -qE "^## \[?${version//./\\.}\]?( |$)" CHANGELOG.md || { echo "CHANGELOG.md lacks a '## ${version}' section"; exit 1; }
+          v=${{ steps.app.outputs.version }}
+          grep -qE "^## \[?${v//./\\.}\]?( |$)" CHANGELOG.md || {
+            echo "CHANGELOG.md lacks a '## $v' section"; exit 1
+          }
 
-      # 没有私钥时 mygo build 照样出 .app 和 DMG，只是不生成更新清单；
-      # 那样的发布版本无法被已安装的应用更新到，所以这里直接失败。
-      - name: Build .app + DMG + signed update files
+      - name: Install rcodesign
+        run: |
+          case "$(uname -m)" in
+            x86_64) hash=dbe85cedd8ee4217b64e9a0e4c2aef92ab8bcaaa41f20bde99781ff02e600002 ;;
+            aarch64) hash=4af92c87ddf52f5f2d1258a3b4e56c7dcb8f1b2468df744976c5f139e031961f ;;
+            *) echo "no rcodesign build for $(uname -m)"; exit 1 ;;
+          esac
+          file="apple-codesign-${CODESIGN_TOOL_VERSION}-$(uname -m)-unknown-linux-musl.tar.gz"
+          mkdir -p "$HOME/.local/bin"
+          curl -fsSL -o "$RUNNER_TEMP/rcodesign.tar.gz" \
+            "https://github.com/indygreg/apple-platform-rs/releases/download/apple-codesign%2F${CODESIGN_TOOL_VERSION}/${file}"
+          echo "$hash  $RUNNER_TEMP/rcodesign.tar.gz" | sha256sum -c -
+          tar -xzf "$RUNNER_TEMP/rcodesign.tar.gz" -C "$HOME/.local/bin" --strip-components=1
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+
+      # 没有私钥时 mygo build 照样构建，只是不生成更新清单；那样的发布
+      # 版本无法被已安装的应用更新到，所以这里直接失败。
+      - name: Build the app and the signed update files
         env:
           MYGO_UPDATER_PRIVATE_KEY: ${{ secrets.MYGO_UPDATER_PRIVATE_KEY }}
           # 增量更新要下载已发布版本的归档；带上令牌以免触发匿名限流。
           GH_TOKEN: ${{ github.token }}
         run: |
           [ -n "${MYGO_UPDATER_PRIVATE_KEY}" ] || { echo "MYGO_UPDATER_PRIVATE_KEY secret is not set"; exit 1; }
-          # -platform 不能省：mygo build 默认编 runner 自己的平台，
-          # 在 Intel runner 上会得到 darwin/amd64 的产物和清单。
+          rcodesign --version
+          # -platform 不能省：mygo build 默认编运行它的机器的平台。
           go tool mygo build -platform darwin/arm64
 
-      - name: Find artifacts
+      - name: Collect and check the artifacts
         id: artifacts
+        env:
+          APP_VERSION: ${{ steps.app.outputs.version }}
         run: |
-          dmg=$(find build/bin -name '*.dmg' | head -1)
           app=$(find build/bin -name '*.app' -type d | head -1)
-          [ -n "$dmg" ] && [ -n "$app" ] || { echo "artifacts not found"; ls -R build/bin; exit 1; }
-          # 在线更新产物：各平台清单、完整归档与增量更新，应用按平台读取。
-          update_files=$(find build/bin -type f \( -name 'update-*.json' -o -name '*.tar.gz' -o -name '*.delta' \) | tr '\n' ' ')
-          manifest=$(find build/bin -type f -name 'update-*.json' | head -1)
-          [ -n "${manifest}" ] || { echo "update manifest not found"; ls -R build/bin; exit 1; }
-          app_dir=$(dirname "$app")
-          app_name=$(basename "$app")
-          app_zip="$PWD/${app_name%.app}.app.zip"
-          (cd "$app_dir" && zip -r -y "$app_zip" "$app_name")
-          echo "dmg=$dmg" >> "$GITHUB_OUTPUT"
-          echo "app_zip=$app_zip" >> "$GITHUB_OUTPUT"
-          echo "update_files=$update_files" >> "$GITHUB_OUTPUT"
+          [ -n "$app" ] || { echo "app not found"; find build/bin; exit 1; }
+          dir=$(dirname "$app")
+          name=$(basename "$app")
+
+          # 在线更新产物：清单、完整归档与增量更新，应用按平台读取。
+          manifest="$dir/update-darwin-arm64.json"
+          archive=$(find "$dir" -maxdepth 1 -name '*-darwin-arm64.tar.gz' | head -1)
+          [ -n "$manifest" ] && [ -n "$archive" ] || { echo "update files not found"; find build/bin; exit 1; }
+          deltas=$(find "$dir" -maxdepth 1 -name '*.delta' | tr '\n' ' ')
+
+          # 更新里必须是签过名的应用，否则已安装的副本更新后打不开。
+          # 判据是应用包里的 CodeResources：签名工具会写入它，没签过的
+          # 应用包没有这个文件。不能只看主程序——Go 编出来的 darwin 可
+          # 执行文件本身就带 ad-hoc 签名。也不用 rcodesign verify：它自
+          # 述有 bug，对签过名的程序也会报失败。
+          #
+          # 同时核对清单指向的就是这份归档、版本号正确。
+          python3 - "$manifest" "$archive" <<'PY'
+          import json, os, sys, tarfile
+          manifest, archive = sys.argv[1], sys.argv[2]
+          with open(manifest, encoding="utf-8") as f:
+              m = json.load(f)
+          want, have = os.path.basename(m["url"]), os.path.basename(archive)
+          if want != have:
+              sys.exit(f"the manifest points at {want}, but the build made {have}")
+          if m.get("version") != os.environ["APP_VERSION"]:
+              sys.exit(f"the manifest is for {m.get('version')}, expected {os.environ['APP_VERSION']}")
+          sealed = False
+          with tarfile.open(archive) as tar:
+              for member in tar:
+                  if member.name.endswith("Contents/_CodeSignature/CodeResources") and member.size > 0:
+                      sealed = True
+          if not sealed:
+              sys.exit(f"the app in {have} is not signed: no Contents/_CodeSignature/CodeResources")
+          print(f"{have}: signed app, as the manifest says")
+          PY
+
+          app_zip="$RUNNER_TEMP/${name%.app}.app.zip"
+          (cd "$dir" && zip -qr -y "$app_zip" "$name")
+
+          # Release 正文：CHANGELOG 的该版本章节，加上首次打开的说明。
+          v=${{ steps.app.outputs.version }}
+          {
+            awk -v v="$v" '
+              /^## / { p = (substr($0, 1, length("## [") + length(v)) == "## [" v || substr($0, 1, length("## ") + length(v)) == "## " v); next }
+              p
+            ' CHANGELOG.md | sed '/./,$!d'
+            cat <<'MD'
+
+### 安装
+
+下载 `Kubeconfig Manager.app.zip`，解压后把应用拖到「应用程序」文件夹。
+
+此版本没有使用 Apple Developer ID 签名，macOS 首次打开时会提示无法验证开发者的身份：在应用上右键选择「打开」并确认；仍被拦截时，打开「系统设置 → 隐私与安全性」，在被阻止的提示旁选择「仍要打开」。已经安装过旧版本的应用会通过应用内更新自动升级，无需手动下载。
+MD
+          } > "$RUNNER_TEMP/notes.md"
+
+          {
+            echo "app_zip=$app_zip"
+            echo "upload=$manifest $archive $deltas"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: List the artifacts
+        env:
+          APP_ZIP: ${{ steps.artifacts.outputs.app_zip }}
+          UPLOAD: ${{ steps.artifacts.outputs.upload }}
+        run: |
+          ls -la $UPLOAD "$APP_ZIP"
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            echo "预演：产物已校验，未发布。"
+          fi
 
       - name: Create release and upload artifacts
+        if: github.event_name == 'push'
         env:
           GH_TOKEN: ${{ github.token }}
+          APP_ZIP: ${{ steps.artifacts.outputs.app_zip }}
+          UPLOAD: ${{ steps.artifacts.outputs.upload }}
         run: |
           gh release create "${GITHUB_REF_NAME}" \
             --title "${GITHUB_REF_NAME}" \
-            --generate-notes \
-            "${{ steps.artifacts.outputs.dmg }}" \
-            "${{ steps.artifacts.outputs.app_zip }}" \
-            "${{ steps.artifacts.outputs.update_files }}"
+            --notes-file "$RUNNER_TEMP/notes.md" \
+            "$APP_ZIP" \
+            $UPLOAD

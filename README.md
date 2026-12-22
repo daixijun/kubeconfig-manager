@@ -33,7 +33,7 @@
 
 ```bash
 go tool mygo dev        # 开发运行（改动自动重建重启）
-go tool mygo build      # 构建 .app 与 DMG 到 build/bin/；带 MYGO_UPDATER_PRIVATE_KEY 时同时生成签名更新产物
+go tool mygo build -platform darwin/arm64   # 构建 .app、DMG 与更新产物到 build/bin/（不带 -platform 会编本机平台）
 go tool mygo vet        # 检查 UI 代码误用（信号读写位置等）
 go test ./internal/...  # 单元测试（kube / rbac / ui 离屏渲染冒烟）
 ```
@@ -44,7 +44,11 @@ go test ./internal/...  # 单元测试（kube / rbac / ui 离屏渲染冒烟）
 ### 发布新版本
 
 1. 在 `mygo.json` 中把 `version` 改为新版本号，并在 `CHANGELOG.md` 中添加同名的 `## <版本号>` 章节——它就是应用内展示的 Release Notes（`go test` 与 Release 工作流都会校验两者一致）
-2. 推送形如 `v<版本号>` 的 tag，Release 工作流会构建 `.app` / DMG，并用 `MYGO_UPDATER_PRIVATE_KEY` 密钥签出更新归档、增量更新与 `update-<平台>.json` 清单一并上传到该 Release
+2. 推送形如 `v<版本号>` 的 tag，Release 工作流会在 Ubuntu 上交叉构建 arm64 的 `.app`，用 `MYGO_UPDATER_PRIVATE_KEY` 签出更新归档、增量更新与 `update-<平台>.json` 清单，连同 `.app.zip` 一并上传到该 Release
+
+发布在 Ubuntu runner 上做（macOS runner 经常排队到超时），所以 Release 里没有 DMG——磁盘映像需要 macOS，手动安装请下载 `.app.zip`。应用的签名由 `scripts/sign-macos.sh` 完成：macOS 上用系统的 `codesign`，Linux 上用 [rcodesign](https://github.com/indygreg/apple-platform-rs)。两种环境做的都是 ad-hoc 签名，首次打开需要右键「打开」放行。
+
+改动发布流程后可以先预演：在 Actions 页面手动运行 Release 工作流，它会完整构建并校验产物，但**不创建 Release、不上传**。
 
 更新密钥由 `go tool mygo keygen` 生成：公钥写在 `mygo.json` 的 `updates.publicKey`，私钥只保存在 GitHub 仓库的 `MYGO_UPDATER_PRIVATE_KEY` secret（以及你自己的密码管理器）中。已安装的应用只接受这把私钥签名的更新，**私钥丢失后已安装的应用将无法再在线更新**，请务必妥善备份。发布时不要把 Release 标为预发布，应用读取的是仓库的「最新发布版」。
 

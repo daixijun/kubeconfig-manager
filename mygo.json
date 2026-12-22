@@ -2,6 +2,9 @@
   "name": "Kubeconfig Manager",
   "identifier": "com.daixijun.kubeconfig-manager",
   "out": "build/bin",
+  "macos": {
+    "signCommand": "scripts/sign-macos.sh %1"
+  },
   "version": "0.3.0",
   "updates": {
     "publicKey": "pXrEZafrDLKELRGUDJeEQvr/1IHrigQkri6Y+32ivjg=",
